@@ -11,7 +11,7 @@
 
 ## Installation & Config
 
-Place `WD2_TonkaPatch.asi`, `WD2_TonkaPatch.ini` and `nv beside `WatchDogs2.exe`.
+Place `WD2_TonkaPatch.asi`, `WD2_TonkaPatch.ini` and `nvngx_dlss.dll` beside `WatchDogs2.exe`.
 
 Configure the INI before launching the game with Easy Anti-Cheat disabled.
 
