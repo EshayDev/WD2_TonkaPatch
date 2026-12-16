@@ -8,6 +8,7 @@
 #include "hooks/intro_skip.hpp"
 #include "hooks/flickering.hpp"
 #include "hooks/flip_model.hpp"
+#include "hooks/proxy_present.hpp"
 #include "hooks/collectibles.hpp"
 #include "hooks/dlss.hpp"
 #include "logger.hpp"
@@ -24,9 +25,10 @@ namespace {
     using Resolver = decltype(&GetProcAddress);
     Resolver *resolver_slot {};
 
-    auto enabled(const wchar_t *path, const wchar_t *section, const wchar_t *key = L"Enabled") noexcept -> bool {
+    auto enabled(const wchar_t *path, const wchar_t *section, const wchar_t *key = L"Enabled",
+                 const wchar_t *fallback = L"true") noexcept -> bool {
         wchar_t value[16];
-        GetPrivateProfileStringW(section, key, L"true", value, _countof(value), path);
+        GetPrivateProfileStringW(section, key, fallback, value, _countof(value), path);
         return !_wcsicmp(value, L"true") || !std::wcscmp(value, L"1");
     }
 
@@ -70,7 +72,18 @@ namespace {
         if (skip_intro) {
             log::get("hooks.intro_skip")->info("{}", hooks::install_intro_skip(engine));
         }
+        if (proxy_present::enabled && (!dlss_enabled || !flip_model)) {
+            log::get()->warn("Frame Generation requires Flip Model and a working DLSS or DLAA mode");
+            proxy_present::enabled = false;
+        }
         if (dlss_enabled) dlss_enabled = hooks::dlss::install(engine);
+        if (!dlss_enabled) proxy_present::enabled = false;
+        if (proxy_present::enabled) {
+            // RTSS selects its renderer before swap-chain creation. Make D3D12
+            // visible at startup without requiring it when FG is disabled.
+            if (!LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
+                proxy_present::enabled = false;
+        }
         if (fix_flickering || dlss_enabled) {
             hooks::install_device_hooks(engine, fix_flickering, dlss_enabled);
         }
@@ -167,6 +180,7 @@ namespace {
         flip_model = enabled(path, L"Flip Model");
         allow_tearing = enabled(path, L"Flip Model", L"AllowTearing");
         collectibles = hooks::read_collectibles(path);
+        proxy_present::enabled = enabled(path, L"Frame Generation", L"Enabled", L"false");
         wchar_t mode[32] {};
         GetPrivateProfileStringW(L"DLSS", L"Mode", L"Off", mode, _countof(mode), path);
         constexpr const wchar_t *modes[] {L"DLAA", L"Quality", L"Balanced", L"Performance", L"Ultra Performance"};

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Windows.h>
+#include <array>
 
 namespace hooks::dlss_camera {
     // Render pixels within the current scene viewport: +x right, +y down.
@@ -18,4 +19,10 @@ namespace hooks::dlss_camera {
     Jitter current() noexcept;
     void set_resolving(bool active) noexcept;
     bool camera_cut() noexcept;
+    struct View {
+        std::array<float, 16> matrix {};
+        Jitter jitter {};
+        bool cut {};
+    };
+    View snapshot() noexcept;
 }

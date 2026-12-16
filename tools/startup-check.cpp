@@ -20,9 +20,10 @@ int wmain(int argc, wchar_t **argv) {
     const bool local = mode == L"local";
     const bool silent = mode == L"silent";
     const bool af = mode == L"af-only" || mode == L"af-mismatch";
-    const bool flip = mode == L"flip-only" || mode == L"flip-mismatch";
+    const bool fg = mode == L"fg" || mode == L"fg-mismatch" || mode == L"fg-no-flip" || mode == L"fg-no-dlss";
+    const bool flip = mode == L"flip-only" || mode == L"flip-mismatch" || (fg && mode != L"fg-no-flip");
     const bool reveal = mode == L"collectibles-only" || mode == L"gnomes-only";
-    const bool dlss = mode == L"dlss-only" || mode == L"dlss-mismatch";
+    const bool dlss = mode == L"dlss-only" || mode == L"dlss-mismatch" || (fg && mode != L"fg-no-dlss");
     const bool protected_session = mode == L"protected" || mode == L"protected-late" || local;
     if (mode != L"early" && mode != L"loaded" && mode != L"disabled" && mode != L"mismatch" &&
         !protected_session && !silent && !af && !flip && !reveal && !dlss) {
@@ -38,6 +39,7 @@ int wmain(int argc, wchar_t **argv) {
         << "[Logging]\nEnabled=" << (silent ? "false" : "true")
         << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || af || flip || reveal || dlss ? "false" : "true")
         << "\n[DLSS]\nMode=" << (dlss ? "Quality" : "Off")
+        << (fg ? "\n[Frame Generation]\nEnabled=true" : "")
         << "\n[Collectibles Reveal]\nMoneyBags=" << (mode == L"collectibles-only" ? "true" : "false")
         << "\nGnomeOutfit=" << (mode == L"gnomes-only" ? 1 : 0)
         << "\n[Flip Model]\nEnabled=" << (flip || protected_session ? "true" : "false")
@@ -104,18 +106,19 @@ int wmain(int argc, wchar_t **argv) {
     }
     const bool enabled = mode == L"early" || mode == L"loaded" || local || silent;
     for (auto rva : {0x6D6F152, 0x6D29AE8, 0x6EF0904, 0x6EAD880, 0x6EB5890}) {
-        if ((base[rva] == 0xE9) != (mode == L"dlss-only")) {
+        if ((base[rva] == 0xE9) != (dlss && !mismatch)) {
             std::printf("Unexpected DLSS hook state at RVA %x.\n", rva);
             return 19;
         }
     }
+    if ((base[0x6D29C5F] == 0xE9) != (mode == L"fg")) return 20;
     if ((base[0x5EC4650] == 0xE9) != reveal ||
         (base[0x5D30E5A] == 0xE9) != (mode == L"gnomes-only")) {
         return 18;
     }
     for (const auto rva : {0x6EF2A00, 0x6EFA309, 0x6EFA339, 0x6EFA282, 0x6EFA192, 0x6F0DE24, 0x6EF83DD}) {
         const auto stock = rva == 0x6EFA192 ? 0x41 : 0xFF;
-        if (base[rva] != (mode == L"flip-only" || local ? 0xE9 : stock)) {
+        if (base[rva] != ((flip && mode != L"flip-mismatch") || local ? 0xE9 : stock)) {
             std::printf("Unexpected flip hook state at RVA %x.\n", rva);
             return 17;
         }

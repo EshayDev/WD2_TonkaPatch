@@ -1,6 +1,7 @@
 #include "hooks/dlss.hpp"
 #include "hooks/dlss_camera.hpp"
 #include "hooks/dlss_shaders.hpp"
+#include "hooks/proxy_present.hpp"
 #include "logger.hpp"
 #include "win32/image.hpp"
 #include <safetyhook/mid_hook.hpp>
@@ -90,6 +91,8 @@ namespace {
         ComPtr<SRV> depth, velocity, scene;
         ComPtr<RTV> target;
         ComPtr<Buffer> viewport, gamma;
+        ComPtr<List> prefix, tail;
+        dlss_camera::View view;
         HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override {
             if (!out) return E_POINTER;
             *out = nullptr;
@@ -157,8 +160,8 @@ namespace {
     }
 
     enum class Stage { gamma, blur, reflections };
-    // Loading screens can record the UI into the same list as gamma. Never
-    // redraw over a later draw on that list. A worker may own multiple contexts.
+    // Most lists end with gamma. Phone transitions can batch UI into that
+    // same list. Split only if a subsequent draw actually arrives.
     thread_local Context *last_gamma {};
     void capture(Context *c) {
         ComPtr<Pixel> shader;
@@ -171,6 +174,7 @@ namespace {
             pass.Attach(new (std::nothrow) Pass);
             if (!pass || FAILED(c->SetPrivateDataInterface(pass_key, pass.Get()))) return;
         }
+        if (pass->prefix) return; // Never replace scene inputs with bindings from the UI tail.
         if (stage == Stage::gamma) {
             last_gamma = c;
             c->PSGetShaderResources(0, 1, &pass->scene);
@@ -181,11 +185,16 @@ namespace {
             c->PSGetShaderResources(blur ? 0 : 2, 1, &pass->depth);
             c->PSGetShaderResources(blur ? 2 : 7, 1, &pass->velocity);
             pass->viewport = constants(c, blur ? 0 : 1, 3008);
+            // Match the camera to the recorded depth/velocity pass. The next
+            // camera can already be built when this list reaches the GPU.
+            if (proxy_present::wants_inputs()) pass->view = dlss_camera::snapshot();
         }
     }
 
     // Immediate-thread only. No references to swap-chain buffers survive the list.
     struct History {
+        std::array<float, 16> previous {};
+        bool has_previous {};
         Renderer gpu;
         ComPtr<Pass> inputs;
         ULONGLONG last {};
@@ -196,10 +205,11 @@ namespace {
         auto inputs = std::move(history.inputs);
         auto &gpu = history.gpu;
         const bool reset = std::exchange(history.reset, true);
-        auto jitter = dlss_camera::current();
+        if (!inputs || !inputs->viewport || !scene.gamma) return;
+        const bool fg = proxy_present::wants_inputs();
+        auto jitter = fg ? inputs->view.jitter : dlss_camera::current();
         if (jitter.x == 0 && jitter.y == 0) return;
         if (reset) jitter = {};
-        if (!inputs || !inputs->viewport || !scene.gamma) return;
         D3D11_TEXTURE2D_DESC src, dst, depth, velocity;
         if (!describe(scene.scene.Get(), src) || !describe(scene.target.Get(), dst) ||
             !describe(inputs->depth.Get(), depth) || !describe(inputs->velocity.Get(), velocity) ||
@@ -224,7 +234,8 @@ namespace {
         }
         if (!gpu.valid) return;
         const auto now = GetTickCount64();
-        const bool restart = reset || changed || now - history.last > 250 || dlss_camera::camera_cut();
+        const bool restart = reset || changed || now - history.last > 250 ||
+                             (fg ? inputs->view.cut : dlss_camera::camera_cut());
         const float params[] {float(gpu.w), float(gpu.h), 0, 0};
         c->UpdateSubresource(gpu.temporal.Get(), 0, nullptr, params, 0, 0);
         Buffer *cb[] {inputs->viewport.Get(), gpu.temporal.Get()};
@@ -253,6 +264,21 @@ namespace {
             c->PSSetShaderResources(0, 1, gpu.output.srv.GetAddressOf());
             c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             c->Draw(3, 0);
+            if (fg) {
+                c->OMSetRenderTargets(0, nullptr, nullptr);
+                streamline_fg::Camera camera {};
+                camera.jitter_x = jitter.x;
+                camera.jitter_y = jitter.y;
+                camera.depth_inverted = true;
+                camera.reset = restart || !history.has_previous;
+                camera.view_proj = inputs->view.matrix;
+                history.has_previous = streamline_fg::reproject(camera, history.previous);
+                if (history.has_previous) {
+                    history.previous = camera.view_proj;
+                    proxy_present::submit_inputs(c, gpu.depth.texture.Get(), gpu.motion.texture.Get(),
+                                                 gpu.w, gpu.h, scene.target.Get(), camera);
+                }
+            }
             static unsigned resolved {};
             if (++resolved == 300 || resolved == 1200)
                 log::get()->info("{} DLSS frames submitted, jitter ({:.4f}, {:.4f}) px",
@@ -305,8 +331,16 @@ namespace {
         return hr;
     }
 
+    HRESULT finish(Context *c, BOOL restore, List **out);
     void before_draw(Context *c, UINT n) {
-        if (last_gamma == c) last_gamma = nullptr;
+        if (last_gamma == c) {
+            last_gamma = nullptr;
+            auto pass = get_pass(c);
+            // TRUE preserves the worker's bindings for the remaining draws.
+            // Bypass our finish hook: both pieces belong to one submission.
+            if (pass && pass->gamma && !pass->prefix &&
+                FAILED(original<finish>.load()(c, TRUE, &pass->prefix))) pass->gamma.Reset();
+        }
         if (n == 4) capture(c);
     }
     void draw(Context *c, UINT n, UINT start) {
@@ -328,11 +362,21 @@ namespace {
     HRESULT finish(Context *c, BOOL restore, List **out) {
         auto pass = get_pass(c);
         auto hr = original<finish>.load()(c, restore, out);
-        if (pass && pass->scene && last_gamma != c) pass->gamma.Reset();
+        if (pass && pass->scene && last_gamma != c && !pass->prefix) pass->gamma.Reset();
         if (last_gamma == c) last_gamma = nullptr;
         if (pass) {
             if (SUCCEEDED(hr) && out && *out) {
-                (*out)->SetPrivateDataInterface(pass_key, pass.Get());
+                if (pass->prefix) {
+                    pass->tail.Attach(*out);
+                    *out = pass->prefix.Detach();
+                }
+                const auto tagged = (*out)->SetPrivateDataInterface(pass_key, pass.Get());
+                if (FAILED(tagged) && pass->tail) {
+                    // Never return just the first half of a split list.
+                    (*out)->Release();
+                    *out = nullptr;
+                    hr = tagged;
+                }
             }
             c->SetPrivateDataInterface(pass_key, nullptr);
         }
@@ -367,6 +411,7 @@ namespace {
             resolve(c, *pass.Get(), *history);
             dlss_camera::set_resolving(!history->reset);
         }
+        if (pass->tail) c->ExecuteCommandList(pass->tail.Get(), FALSE);
     }
 }
 

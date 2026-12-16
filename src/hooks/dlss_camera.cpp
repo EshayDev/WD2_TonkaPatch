@@ -1,4 +1,6 @@
 #include "hooks/dlss_camera.hpp"
+#include "hooks/proxy_present.hpp"
+#include <mutex>
 
 #include <atomic>
 #include <cmath>
@@ -19,6 +21,9 @@ namespace {
     // Written by the viewport job and read by the render thread.
     std::atomic<Jitter> published {};
     std::atomic<bool> resolving {}, cut {};
+    std::mutex view_lock;
+    hooks::dlss_camera::View view {};
+    thread_local bool main_view {};
     static_assert(std::atomic<Jitter>::is_always_lock_free);
 
     float    scaling_factor = 1;
@@ -48,6 +53,7 @@ namespace {
     // unjittered. rdx = camera, r8 = viewport size in render pixels,
     // r14 = scene viewport, rsi = its persistent state.
     void jitter_scene(Context &ctx) {
+        main_view = false;
         const auto viewport = ctx.r14;
         // Leave render-to-texture views and partial back-buffer views alone.
         if (at<void *>(viewport, 0xC8) || std::abs(at<float>(viewport, 0x08)) > 0.001f ||
@@ -62,12 +68,17 @@ namespace {
         cut.store(at<unsigned>(ctx.rsi, 0x1598) == 0);
         if (orthographic || temporal_filtering || !(width > 0) || !(height > 0)) {
             published.store({});
+            if (proxy_present::wants_inputs()) {
+                std::scoped_lock lock(view_lock);
+                view = {};
+            }
             return;
         }
 
         const unsigned index = at<unsigned>(ctx.rsi, 0x1570) % phases + 1;
         const Jitter   jitter {halton(index, 2) - 0.5f, halton(index, 3) - 0.5f};
         published.store(jitter);
+        main_view = proxy_present::wants_inputs();
         if (!resolving.load()) return;
         // The camera takes fractions of the viewport, with +y up.
         at<float>(ctx.rdx, 0x404) = jitter.x / width;
@@ -76,6 +87,29 @@ namespace {
         // frame's jitter to the previous projection, which cancels it from motion.
         at<bool>(ctx.rbp, 0x940) = true;
     }
+
+    // BuildCamera has populated the row-vector VP. Remove the projection's
+    // subpixel offset and transpose to the column-vector convention used by FG.
+    void capture_view(Context &ctx) {
+        if (!std::exchange(main_view, false)) return;
+        const auto camera = ctx.rbp + 0x50;
+        const auto &matrix = at<float[16]>(camera, 0x180);
+        const auto &projection = at<float[16]>(camera, 0xC0);
+        if (std::abs(projection[11]) < 0.99f) return;
+        std::scoped_lock lock(view_lock);
+        for (unsigned r = 0; r < 4; ++r) {
+            const float offset = r < 2 ? projection[8+r] / projection[11] : 0;
+            for (unsigned i = 0; i < 4; ++i)
+                view.matrix[4*r+i] = matrix[4*i+r] - offset * matrix[4*i+3];
+        }
+        view.jitter = published.load();
+        view.cut = cut.load();
+    }
+}
+
+hooks::dlss_camera::View hooks::dlss_camera::snapshot() noexcept {
+    std::scoped_lock lock(view_lock);
+    return view;
 }
 
 Jitter hooks::dlss_camera::current() noexcept {
@@ -125,6 +159,7 @@ bool hooks::dlss_camera::install(HMODULE engine, float ratio) noexcept {
     phases         = static_cast<unsigned>(std::ceil(8 / (ratio * ratio) - 0.01f));
 
     static MidHook density_hook, camera_hook;
+    static MidHook view_hook;
     auto scale  = MidHook::create(base + 0x6D6F152, &set_density, MidHook::StartDisabled);
     auto jitter = MidHook::create(base + 0x6D29AE8, &jitter_scene, MidHook::StartDisabled);
     if (!scale || !jitter || !scale->enable() || !jitter->enable()) {
@@ -133,6 +168,14 @@ bool hooks::dlss_camera::install(HMODULE engine, float ratio) noexcept {
     }
     density_hook = std::move(*scale);
     camera_hook  = std::move(*jitter);
+    if (proxy_present::enabled) {
+        auto capture = MidHook::create(base + 0x6D29C5F, &capture_view);
+        if (capture) view_hook = std::move(*capture);
+        else {
+            log::get()->warn("Could not capture the scene camera. Skipping Frame Generation.");
+            proxy_present::enabled = false;
+        }
+    }
     log::get()->info("Scene camera: {:.3f} render ratio, {} jitter phases", ratio, phases);
     return true;
 }

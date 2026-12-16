@@ -1,4 +1,5 @@
 #include "hooks/flip_model.hpp"
+#include "hooks/proxy_present.hpp"
 
 #include <array>
 #include <atomic>
@@ -56,6 +57,12 @@ namespace {
             flip.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
             UINT flags = supports_tearing(factory) ? tearing : 0;
             flip.Flags |= flags;
+            HWND hidden = nullptr;
+            if (proxy_present::enabled) {
+                hidden = proxy_present::create(device, flip.OutputWindow, flip.BufferDesc.Width,
+                                               flip.BufferDesc.Height, linear, flags != 0);
+                if (hidden) flip.OutputWindow = hidden;
+            }
             ComPtr<IDXGISwapChain> chain;
             auto hr = factory->CreateSwapChain(device, &flip, &chain);
             if (FAILED(hr) && flags) {
@@ -69,6 +76,7 @@ namespace {
             if (SUCCEEDED(hr) && mark_buffer(chain.Get())) {
                 DXGI_SWAP_CHAIN_DESC actual {};
                 chain->GetDesc(&actual);
+                if (hidden) proxy_present::attach(chain.Get());
                 log::get()->info("Flip chain: {}x{}, effect {}, format {}, buffers {}, flags {:#x}",
                                  actual.BufferDesc.Width, actual.BufferDesc.Height,
                                  int(actual.SwapEffect), int(actual.BufferDesc.Format),
@@ -76,6 +84,8 @@ namespace {
                 *out = chain.Detach();
                 return hr;
             }
+            chain.Reset();
+            if (hidden) proxy_present::cancel();
             log::get()->warn("Flip creation or tagging failed ({:#x}); using stock chain", unsigned(hr));
         }
         return factory->CreateSwapChain(device, desc, out);
@@ -87,6 +97,7 @@ namespace {
         if (!marked(chain, extra)) {
             return chain->ResizeBuffers(count, width, height, format, flags);
         }
+        if (!width || !height) proxy_present::resize_size(chain, width, height);
         auto hr = chain->ResizeBuffers(count == 1 ? 2 : count, width, height,
                                        format == srgb ? linear : format, flags | extra);
         if (SUCCEEDED(hr) && !mark_buffer(chain)) {
@@ -105,6 +116,7 @@ namespace {
             desc->BufferCount = 1;
             desc->SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
             desc->Flags &= ~extra;
+            if (proxy_present::enabled) desc->OutputWindow = proxy_present::real_window(desc->OutputWindow);
         }
         return hr;
     }
@@ -153,14 +165,25 @@ namespace {
 
     HRESULT present(IDXGISwapChain *chain, UINT interval, UINT flags) {
         UINT extra {};
-        if ((flags & DXGI_PRESENT_TEST) || !marked(chain, extra)) {
+        if (!marked(chain, extra)) {
             return chain->Present(interval, flags);
+        }
+        HRESULT result {};
+        if (flags & DXGI_PRESENT_TEST) {
+            return proxy_present::present(chain, interval, flags, result) ? result : chain->Present(interval, flags);
         }
         BOOL fullscreen {};
         if (extra && !interval && SUCCEEDED(chain->GetFullscreenState(&fullscreen, nullptr)) && !fullscreen) {
             flags |= DXGI_PRESENT_ALLOW_TEARING;
         }
 
+        if (proxy_present::wants_inputs()) {
+            streamline_fg::before_kick();
+            if (proxy_present::present(chain, interval, flags, result)) {
+                streamline_fg::after_kick();
+                return result;
+            }
+        }
         // Successful flip presents unbind buffer zero. Keep the engine's cached OM state valid.
         ComPtr<ID3D11Device> device;
         ComPtr<ID3D11DeviceContext> context;

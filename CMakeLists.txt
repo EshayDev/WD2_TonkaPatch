@@ -20,6 +20,7 @@ include(cmake/deps/safetyhook.cmake)
 include(cmake/deps/Hooking.Patterns.cmake)
 include(cmake/deps/spdlog.cmake)
 include(cmake/deps/ngx.cmake)
+include(cmake/deps/streamline.cmake)
 
 set(PLUGIN_NAME "${PROJECT_NAME}")
 configure_file(src/resources/version.rc.in generated/version.rc @ONLY)
@@ -27,6 +28,8 @@ add_library(${PROJECT_NAME} SHARED src/dllmain.cpp src/logger.cpp src/hooks/intr
     src/hooks/flickering.cpp
     src/hooks/anisotropic_filtering.cpp
     src/hooks/flip_model.cpp
+    src/hooks/proxy_present.cpp
+    src/hooks/streamline_fg.cpp
     src/hooks/dlss_backend.cpp
     src/hooks/dlss_camera.cpp
     src/hooks/dlss.cpp
@@ -40,8 +43,12 @@ target_compile_options(${PROJECT_NAME} PRIVATE /W4 $<$<BOOL:${TONKAPATCH_WERROR}
     $<$<CONFIG:Release>:/Z7>)
 target_link_options(${PROJECT_NAME} PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
 target_link_libraries(${PROJECT_NAME} PRIVATE safetyhook HookingPatterns spdlog::spdlog_header_only NGX::SDK d3dcompiler)
+target_link_libraries(${PROJECT_NAME} PRIVATE Streamline::Headers dxgi)
 
 add_custom_target(stage_ini ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${PROJECT_NAME}>/streamline"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${STREAMLINE_RUNTIME}
+        "$<TARGET_FILE_DIR:${PROJECT_NAME}>/streamline"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DLSS_RUNTIME_DLL}"
         "$<TARGET_FILE_DIR:${PROJECT_NAME}>/nvngx_dlss.dll"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -88,7 +95,7 @@ if(WD2_ENGINE)
             "$<TARGET_FILE:${PROJECT_NAME}>" "${WD2_ENGINE}" ${mode})
     endforeach()
     foreach(mode IN ITEMS af-only af-mismatch flip-only flip-mismatch collectibles-only gnomes-only
-                          dlss-only dlss-mismatch)
+                          dlss-only dlss-mismatch fg fg-mismatch fg-no-flip fg-no-dlss)
         add_test(NAME ${mode} COMMAND "${local_bin}/WatchDogs2.exe"
             "$<TARGET_FILE:${PROJECT_NAME}>" "${WD2_ENGINE}" ${mode})
     endforeach()
