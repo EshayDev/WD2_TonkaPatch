@@ -10,12 +10,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+# NVIDIA supplies only the /MT loader. Use its CRT and STL ABI throughout,
+# including linked dependencies, while keeping Debug symbols and assertions.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+add_compile_definitions($<$<CONFIG:Debug>:_ITERATOR_DEBUG_LEVEL=0>)
 option(TONKAPATCH_WERROR "Treat warnings as errors" OFF)
 
 include(cmake/deps/safetyhook.cmake)
 include(cmake/deps/Hooking.Patterns.cmake)
 include(cmake/deps/spdlog.cmake)
+include(cmake/deps/ngx.cmake)
 
 set(PLUGIN_NAME "${PROJECT_NAME}")
 configure_file(src/resources/version.rc.in generated/version.rc @ONLY)
@@ -23,6 +27,10 @@ add_library(${PROJECT_NAME} SHARED src/dllmain.cpp src/logger.cpp src/hooks/intr
     src/hooks/flickering.cpp
     src/hooks/anisotropic_filtering.cpp
     src/hooks/flip_model.cpp
+    src/hooks/dlss_backend.cpp
+    src/hooks/dlss_camera.cpp
+    src/hooks/dlss.cpp
+    src/hooks/collectibles.cpp
     "${CMAKE_BINARY_DIR}/generated/version.rc")
 set_target_properties(${PROJECT_NAME} PROPERTIES PREFIX "" SUFFIX ".asi")
 target_include_directories(${PROJECT_NAME} PRIVATE src)
@@ -31,9 +39,11 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
 target_compile_options(${PROJECT_NAME} PRIVATE /W4 $<$<BOOL:${TONKAPATCH_WERROR}>:/WX>
     $<$<CONFIG:Release>:/Z7>)
 target_link_options(${PROJECT_NAME} PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
-target_link_libraries(${PROJECT_NAME} PRIVATE safetyhook HookingPatterns spdlog::spdlog_header_only)
+target_link_libraries(${PROJECT_NAME} PRIVATE safetyhook HookingPatterns spdlog::spdlog_header_only NGX::SDK d3dcompiler)
 
 add_custom_target(stage_ini ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DLSS_RUNTIME_DLL}"
+        "$<TARGET_FILE_DIR:${PROJECT_NAME}>/nvngx_dlss.dll"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/${PROJECT_NAME}.ini"
         "$<TARGET_FILE_DIR:${PROJECT_NAME}>/${PROJECT_NAME}.ini"
@@ -71,12 +81,14 @@ if(WD2_ENGINE)
     add_custom_command(TARGET startup-check POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "${local_bin}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:startup-check>" "${local_bin}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DLSS_RUNTIME_DLL}" "${local_bin}/nvngx_dlss.dll"
         COMMAND ${CMAKE_COMMAND} -E touch "${local_bin}/doges.dll" VERBATIM)
     foreach(mode IN ITEMS early loaded disabled mismatch silent local)
         add_test(NAME intro-${mode} COMMAND "${local_bin}/WatchDogs2.exe"
             "$<TARGET_FILE:${PROJECT_NAME}>" "${WD2_ENGINE}" ${mode})
     endforeach()
-    foreach(mode IN ITEMS af-only af-mismatch flip-only flip-mismatch)
+    foreach(mode IN ITEMS af-only af-mismatch flip-only flip-mismatch collectibles-only gnomes-only
+                          dlss-only dlss-mismatch)
         add_test(NAME ${mode} COMMAND "${local_bin}/WatchDogs2.exe"
             "$<TARGET_FILE:${PROJECT_NAME}>" "${WD2_ENGINE}" ${mode})
     endforeach()

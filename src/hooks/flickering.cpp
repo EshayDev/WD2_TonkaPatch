@@ -4,12 +4,15 @@
 #include <mutex>
 
 #include <d3d11.h>
+#include "hooks/dlss.hpp"
 
 #include "hooks/sky_shader.hpp"
 #include "logger.hpp"
 #include "win32/image.hpp"
 
 namespace {
+    bool fix_sky {};
+    bool use_dlss {};
     using CreateShader = HRESULT(STDMETHODCALLTYPE *)(ID3D11Device *, const void *, SIZE_T,
                                                      ID3D11ClassLinkage *, ID3D11ComputeShader **);
     decltype(&D3D11CreateDevice) create_device {};
@@ -90,13 +93,16 @@ namespace {
         const auto hr = create_device(adapter, type, software, flags, levels, count, sdk,
                                       device, level, context);
         if (SUCCEEDED(hr) && device && *device) {
-            watch_device(*device);
+            if (fix_sky) watch_device(*device);
+            if (use_dlss) hooks::dlss::watch(*device);
         }
         return hr;
     }
 } // namespace
 
-void hooks::install_flickering_fix(HMODULE engine) noexcept {
+void hooks::install_device_hooks(HMODULE engine, bool sky_enabled, bool dlss_enabled) noexcept {
+    fix_sky = sky_enabled;
+    use_dlss = dlss_enabled;
     // 189.2 imports only D3D11CreateDevice. Keep other modules' imports intact.
     if (!win32::matches_build(engine, 0x59774D30, 0xC0B3000)) {
         log::get()->warn("Unsupported Disrupt build");
@@ -119,7 +125,7 @@ void hooks::install_flickering_fix(HMODULE engine) noexcept {
     }
     create_device = reinterpret_cast<decltype(create_device)>(target);
     if (redirect(slot, reinterpret_cast<void *>(target), reinterpret_cast<void *>(&on_device))) {
-        log::get()->info("Flickering Fix: waiting for D3D11 device");
+        log::get()->info("Waiting for D3D11 device");
     } else {
         log::get()->warn("Could not redirect D3D11CreateDevice");
     }

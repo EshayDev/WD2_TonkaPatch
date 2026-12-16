@@ -6,10 +6,12 @@
 - Fix flickering lighting and shadows on modern GPUs.
 - Apply 16x anisotropic filtering to material textures at every texture quality setting.
 - Enable flip-model borderless presentation for VRR and uncapped framerates.
+- Use NVIDIA DLSS for upscaling or DLAA for native-resolution anti-aliasing.
+- Reveal selected collectible categories on the map.
 
 ## Installation & Config
 
-Place `WD2_TonkaPatch.asi` and `WD2_TonkaPatch.ini` beside `WatchDogs2.exe`.
+Place `WD2_TonkaPatch.asi`, `WD2_TonkaPatch.ini` and `nv beside `WatchDogs2.exe`.
 
 Configure the INI before launching the game with Easy Anti-Cheat disabled.
 
@@ -26,6 +28,8 @@ cmake --build --preset windows-x64-release
 - [PlayDay](https://github.com/playday3008) for [PatchFix](https://github.com/playday3008/PatchFix).
 - [Deepo](https://github.com/Deepo) for [WD2SkyFix](https://github.com/Deepo/WD2SkyFix).
 - [miru](https://discord.com/users/262441995153178625) for [Native Flickering Fix](https://discord.com/channels/345656208411328514/345660025290620929/1573466815953113160).
+- [0xOFF](https://www.nexusmods.com/profile/0xOFF) for [Collectibles Reveal](https://www.nexusmods.com/watchdogs2/mods/393).
+- [NVIDIA](https://github.com/NVIDIA) for the [DLSS SDK](https://github.com/NVIDIA/DLSS).
 - [ThirteenAG](https://github.com/ThirteenAG) for [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) and [Hooking.Patterns](https://github.com/ThirteenAG/Hooking.Patterns).
 - [cursey](https://github.com/cursey) for [safetyhook](https://github.com/cursey/safetyhook).
 - [metayeti](https://github.com/metayeti) for [mINI](https://github.com/metayeti/mINI).

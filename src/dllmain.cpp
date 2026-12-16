@@ -8,6 +8,8 @@
 #include "hooks/intro_skip.hpp"
 #include "hooks/flickering.hpp"
 #include "hooks/flip_model.hpp"
+#include "hooks/collectibles.hpp"
+#include "hooks/dlss.hpp"
 #include "logger.hpp"
 
 namespace {
@@ -17,6 +19,8 @@ namespace {
     bool force_af {};
     bool flip_model {};
     bool allow_tearing {};
+    bool dlss_enabled {};
+    hooks::Collectibles collectibles {};
     using Resolver = decltype(&GetProcAddress);
     Resolver *resolver_slot {};
 
@@ -66,14 +70,18 @@ namespace {
         if (skip_intro) {
             log::get("hooks.intro_skip")->info("{}", hooks::install_intro_skip(engine));
         }
-        if (fix_flickering) {
-            hooks::install_flickering_fix(engine);
+        if (dlss_enabled) dlss_enabled = hooks::dlss::install(engine);
+        if (fix_flickering || dlss_enabled) {
+            hooks::install_device_hooks(engine, fix_flickering, dlss_enabled);
         }
         if (force_af) {
             hooks::install_anisotropic_filtering(engine);
         }
         if (flip_model) {
             hooks::install_flip_model(engine, allow_tearing);
+        }
+        if (collectibles.any()) {
+            hooks::install_collectibles(engine, collectibles);
         }
     }
 
@@ -158,6 +166,16 @@ namespace {
         force_af = enabled(path, L"Anisotropic Filtering");
         flip_model = enabled(path, L"Flip Model");
         allow_tearing = enabled(path, L"Flip Model", L"AllowTearing");
+        collectibles = hooks::read_collectibles(path);
+        wchar_t mode[32] {};
+        GetPrivateProfileStringW(L"DLSS", L"Mode", L"Off", mode, _countof(mode), path);
+        constexpr const wchar_t *modes[] {L"DLAA", L"Quality", L"Balanced", L"Performance", L"Ultra Performance"};
+        for (size_t i = 0; i < std::size(modes); ++i) {
+            if (!_wcsicmp(mode, modes[i])) {
+                hooks::dlss::mode = static_cast<hooks::dlss::Mode>(i);
+                dlss_enabled = true;
+            }
+        }
         if (enabled(path, L"Logging")) {
             wcscpy_s(path + size - 4, 5, L".log");
             log::init(path);
@@ -170,7 +188,8 @@ namespace {
                 log::get()->info("doges.dll in game directory: skipping plugin EAC check");
             }
         }
-        if (!allow_patches() || (!skip_intro && !fix_flickering && !force_af && !flip_model)) {
+        if (!allow_patches() || (!skip_intro && !fix_flickering && !force_af && !flip_model &&
+                                 !collectibles.any() && !dlss_enabled)) {
             return;
         }
         if (auto engine = GetModuleHandleW(L"Disrupt_64.dll")) {
