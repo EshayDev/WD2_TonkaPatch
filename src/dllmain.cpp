@@ -1,0 +1,177 @@
+#include <cstring>
+#include <cwchar>
+
+#include <Windows.h>
+#include <TlHelp32.h>
+
+#include "hooks/intro_skip.hpp"
+#include "hooks/flickering.hpp"
+#include "logger.hpp"
+
+namespace {
+    bool local_build {};
+    bool skip_intro {};
+    bool fix_flickering {};
+    using Resolver = decltype(&GetProcAddress);
+    Resolver *resolver_slot {};
+
+    auto enabled(const wchar_t *path, const wchar_t *section) noexcept -> bool {
+        wchar_t value[16];
+        GetPrivateProfileStringW(section, L"Enabled", L"true", value, _countof(value), path);
+        return !_wcsicmp(value, L"true") || !std::wcscmp(value, L"1");
+    }
+
+    // Apply the same startup policy at attach and at delayed engine resolution.
+    auto allow_patches() noexcept -> bool {
+        if (local_build) {
+            return true;
+        }
+        if (GetModuleHandleW(L"EasyAntiCheat_x64.dll")) {
+            log::get()->warn("Easy Anti-Cheat loaded. Skipping all patches.");
+            return false;
+        }
+        HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snapshot == INVALID_HANDLE_VALUE) {
+            log::get()->warn("Cannot check Easy Anti-Cheat status. Skipping all patches.");
+            return false;
+        }
+        PROCESSENTRY32W process {};
+        process.dwSize = sizeof(process);
+        for (BOOL valid = Process32FirstW(snapshot, &process); valid;
+             valid = Process32NextW(snapshot, &process)) {
+            if (!_wcsicmp(process.szExeFile, L"EAC.exe") ||
+                !_wcsicmp(process.szExeFile, L"EasyAntiCheat.exe") ||
+                !_wcsicmp(process.szExeFile, L"EasyAntiCheat_EOS.exe") ||
+                !_wcsicmp(process.szExeFile, L"EasyAntiCheat_Setup.exe")) {
+                CloseHandle(snapshot);
+                log::get()->warn("Easy Anti-Cheat process detected. Skipping all patches.");
+                return false;
+            }
+        }
+        const bool complete = GetLastError() == ERROR_NO_MORE_FILES;
+        CloseHandle(snapshot);
+        if (!complete) {
+            log::get()->warn("Incomplete Easy Anti-Cheat check. Skipping all patches.");
+        }
+        return complete;
+    }
+
+    void install(HMODULE engine) noexcept {
+        log::get()->info("Disrupt_64.dll at {}", static_cast<void *>(engine));
+        if (skip_intro) {
+            log::get("hooks.intro_skip")->info("{}", hooks::install_intro_skip(engine));
+        }
+        if (fix_flickering) {
+            hooks::install_flickering_fix(engine);
+        }
+    }
+
+    auto replace_resolver(Resolver expected, Resolver replacement) noexcept -> bool {
+        DWORD old {};
+        if (!VirtualProtect(resolver_slot, sizeof(Resolver), PAGE_READWRITE, &old)) {
+            return false;
+        }
+        auto *previous =
+            InterlockedCompareExchangePointer(reinterpret_cast<void *volatile *>(resolver_slot),
+                                              reinterpret_cast<void *>(replacement),
+                                              reinterpret_cast<void *>(expected));
+        DWORD ignored {};
+        if (!VirtualProtect(resolver_slot, sizeof(Resolver), old, &ignored)) {
+            log::get()->warn("Could not restore import table protection");
+        }
+        return previous == reinterpret_cast<void *>(expected);
+    }
+
+    auto WINAPI resolve_export(HMODULE module, LPCSTR name) noexcept -> FARPROC {
+        auto result = GetProcAddress(module, name);
+        if (result && !IS_INTRESOURCE(name) && std::strcmp(name, "RunGameEx") == 0 &&
+            module == GetModuleHandleW(L"Disrupt_64.dll")) {
+            if (replace_resolver(resolve_export, GetProcAddress)) {
+                resolver_slot = nullptr;
+            }
+            if (allow_patches()) {
+                install(module);
+            }
+        }
+        return result;
+    }
+
+    // The launcher resolves RunGameEx immediately after LoadLibraryW returns.
+    // Catch that lookup instead of racing the engine on a polling thread.
+    auto arm_launcher(HMODULE host) noexcept -> bool {
+        auto       *base    = reinterpret_cast<unsigned char *>(host);
+        auto       *dos     = reinterpret_cast<IMAGE_DOS_HEADER *>(base);
+        auto       *nt      = reinterpret_cast<IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
+        const auto &imports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        if (!imports.VirtualAddress) {
+            return false;
+        }
+        auto *entry = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR *>(base + imports.VirtualAddress);
+        for (; entry->Name; ++entry) {
+            if (_stricmp(reinterpret_cast<char *>(base + entry->Name), "kernel32.dll") != 0) {
+                continue;
+            }
+            auto *slot = reinterpret_cast<Resolver *>(base + entry->FirstThunk);
+            for (; *slot; ++slot) {
+                if (*slot == GetProcAddress) {
+                    resolver_slot = slot;
+                    return replace_resolver(GetProcAddress, resolve_export);
+                }
+            }
+        }
+        return false;
+    }
+
+    void attach(HMODULE self) noexcept {
+        static wchar_t path[32768];
+        const auto     length = GetModuleFileNameW(nullptr, path, _countof(path));
+        if (!length || length >= _countof(path)) {
+            return;
+        }
+        auto *name = std::wcsrchr(path, L'\\');
+        if (!name || _wcsicmp(name + 1, L"WatchDogs2.exe") != 0) {
+            return;
+        }
+        // Resolve against WatchDogs2.exe, not the ASI directory or current directory.
+        wcscpy_s(name + 1, _countof(L"WatchDogs2.exe"), L"doges.dll");
+        const DWORD attributes = GetFileAttributesW(path);
+        local_build = attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+
+        const auto size = GetModuleFileNameW(self, path, _countof(path));
+        if (size < 4 || size >= _countof(path)) {
+            return;
+        }
+        wcscpy_s(path + size - 4, 5, L".ini");
+        skip_intro = enabled(path, L"Intro Skip");
+        fix_flickering = enabled(path, L"Flickering Fix");
+        if (enabled(path, L"Logging")) {
+            wcscpy_s(path + size - 4, 5, L".log");
+            log::init(path);
+            log::get()->info("WD2_TonkaPatch v{} initializing (PID {})", PATCH_VERSION, GetCurrentProcessId());
+            log::get()->info("Intro Skip: {}", skip_intro);
+            log::get()->info("Flickering Fix: {}", fix_flickering);
+            if (local_build) {
+                log::get()->info("doges.dll in game directory: skipping plugin EAC check");
+            }
+        }
+        if (!allow_patches() || (!skip_intro && !fix_flickering)) {
+            return;
+        }
+        if (auto engine = GetModuleHandleW(L"Disrupt_64.dll")) {
+            install(engine);
+        } else if (arm_launcher(GetModuleHandleW(nullptr))) {
+            log::get()->info("Waiting for RunGameEx");
+        } else {
+            log::get()->warn("Could not locate launcher resolver");
+        }
+    }
+} // namespace
+
+BOOL WINAPI DllMain(HMODULE self, DWORD reason, LPVOID reserved) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        attach(self);
+    } else if (reason == DLL_PROCESS_DETACH && !reserved && resolver_slot) {
+        replace_resolver(resolve_export, GetProcAddress);
+    }
+    return TRUE;
+}
