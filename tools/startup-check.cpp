@@ -19,9 +19,11 @@ int wmain(int argc, wchar_t **argv) {
     const std::wstring_view mode = argv[3];
     const bool local = mode == L"local";
     const bool silent = mode == L"silent";
+    const bool af = mode == L"af-only" || mode == L"af-mismatch";
+    const bool flip = mode == L"flip-only" || mode == L"flip-mismatch";
     const bool protected_session = mode == L"protected" || mode == L"protected-late" || local;
     if (mode != L"early" && mode != L"loaded" && mode != L"disabled" && mode != L"mismatch" &&
-        !protected_session && !silent) {
+        !protected_session && !silent && !af && !flip) {
         return 2;
     }
     const auto dir = fs::absolute(argv[0]).parent_path() / mode;
@@ -32,8 +34,10 @@ int wmain(int argc, wchar_t **argv) {
     std::ofstream(log_path) << "previous session";
     std::ofstream(dir / L"WD2_TonkaPatch.ini")
         << "[Logging]\nEnabled=" << (silent ? "false" : "true")
-        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" ? "false" : "true")
-        << "\n[Flickering Fix]\nEnabled=false\n";
+        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || af || flip ? "false" : "true")
+        << "\n[Flip Model]\nEnabled=" << (flip || protected_session ? "true" : "false")
+        << "\n[Flickering Fix]\nEnabled=false\n[Anisotropic Filtering]\nEnabled="
+        << (af ? "true" : "false") << '\n';
     if (protected_session) {
         // The file beside the ASI should not count; only the isolated test host's bin does.
         std::ofstream(dir / L"doges.dll").close();
@@ -64,9 +68,13 @@ int wmain(int argc, wchar_t **argv) {
             return 6;
         }
     }
-    if (mode == L"mismatch") {
+    const bool mismatch = mode.ends_with(L"mismatch");
+    if (mismatch) {
         // A mismatch in the last signature must leave the first two untouched too.
-        auto *test = base + branches[2] - 1;
+        auto *test = mode == L"af-mismatch" ? base + 0x6F199E6 : base + branches[2] - 1;
+        if (flip) {
+            test = base + 0x6EF83DF;
+        }
         DWORD old {}, ignored {};
         if (!VirtualProtect(test, 1, PAGE_READWRITE, &old)) {
             return 7;
@@ -89,6 +97,19 @@ int wmain(int argc, wchar_t **argv) {
         return 9;
     }
     const bool enabled = mode == L"early" || mode == L"loaded" || local || silent;
+    for (const auto rva : {0x6EF2A00, 0x6EFA309, 0x6EFA339, 0x6EFA282, 0x6EFA192, 0x6F0DE24, 0x6EF83DD}) {
+        const auto stock = rva == 0x6EFA192 ? 0x41 : 0xFF;
+        if (base[rva] != (mode == L"flip-only" || local ? 0xE9 : stock)) {
+            std::printf("Unexpected flip hook state at RVA %x.\n", rva);
+            return 17;
+        }
+    }
+    for (const auto rva : {0x6EF6560, 0x6F199DF}) {
+        if (base[rva] != (mode == L"af-only" ? 0xE9 : 0x48)) {
+            std::printf("Unexpected sampler hook state at RVA %x.\n", rva);
+            return 16;
+        }
+    }
     for (int i = 0; i < 3; ++i) {
         const auto              *branch = base + branches[i];
         MEMORY_BASIC_INFORMATION after {};
@@ -103,7 +124,7 @@ int wmain(int argc, wchar_t **argv) {
     if (protected_session && !local && !lines.contains("Skipping all patches")) {
         return 13;
     }
-    if (mode == L"mismatch" && !lines.contains("signature mismatch")) {
+    if (mismatch && !lines.contains("signature mismatch")) {
         return 14;
     }
     if (early && !protected_session && !lines.contains("Waiting for RunGameEx")) {

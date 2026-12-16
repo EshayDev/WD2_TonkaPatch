@@ -21,6 +21,8 @@ set(PLUGIN_NAME "${PROJECT_NAME}")
 configure_file(src/resources/version.rc.in generated/version.rc @ONLY)
 add_library(${PROJECT_NAME} SHARED src/dllmain.cpp src/logger.cpp src/hooks/intro_skip.cpp
     src/hooks/flickering.cpp
+    src/hooks/anisotropic_filtering.cpp
+    src/hooks/flip_model.cpp
     "${CMAKE_BINARY_DIR}/generated/version.rc")
 set_target_properties(${PROJECT_NAME} PROPERTIES PREFIX "" SUFFIX ".asi")
 target_include_directories(${PROJECT_NAME} PRIVATE src)
@@ -51,6 +53,11 @@ if(WD2_SKY_DIR)
 endif()
 if(WD2_ENGINE)
     enable_testing()
+    add_executable(af-check tools/af-check.cpp)
+    target_include_directories(af-check PRIVATE src)
+    target_link_libraries(af-check PRIVATE d3d11)
+    set_target_properties(af-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
+    add_test(NAME af-policy COMMAND af-check)
     add_executable(startup-check tools/startup-check.cpp)
     set_target_properties(startup-check PROPERTIES OUTPUT_NAME WatchDogs2
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
@@ -67,6 +74,10 @@ if(WD2_ENGINE)
         COMMAND ${CMAKE_COMMAND} -E touch "${local_bin}/doges.dll" VERBATIM)
     foreach(mode IN ITEMS early loaded disabled mismatch silent local)
         add_test(NAME intro-${mode} COMMAND "${local_bin}/WatchDogs2.exe"
+            "$<TARGET_FILE:${PROJECT_NAME}>" "${WD2_ENGINE}" ${mode})
+    endforeach()
+    foreach(mode IN ITEMS af-only af-mismatch flip-only flip-mismatch)
+        add_test(NAME ${mode} COMMAND "${local_bin}/WatchDogs2.exe"
             "$<TARGET_FILE:${PROJECT_NAME}>" "${WD2_ENGINE}" ${mode})
     endforeach()
 endif()

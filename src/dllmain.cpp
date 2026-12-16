@@ -4,20 +4,25 @@
 #include <Windows.h>
 #include <TlHelp32.h>
 
+#include "hooks/anisotropic_filtering.hpp"
 #include "hooks/intro_skip.hpp"
 #include "hooks/flickering.hpp"
+#include "hooks/flip_model.hpp"
 #include "logger.hpp"
 
 namespace {
     bool local_build {};
     bool skip_intro {};
     bool fix_flickering {};
+    bool force_af {};
+    bool flip_model {};
+    bool allow_tearing {};
     using Resolver = decltype(&GetProcAddress);
     Resolver *resolver_slot {};
 
-    auto enabled(const wchar_t *path, const wchar_t *section) noexcept -> bool {
+    auto enabled(const wchar_t *path, const wchar_t *section, const wchar_t *key = L"Enabled") noexcept -> bool {
         wchar_t value[16];
-        GetPrivateProfileStringW(section, L"Enabled", L"true", value, _countof(value), path);
+        GetPrivateProfileStringW(section, key, L"true", value, _countof(value), path);
         return !_wcsicmp(value, L"true") || !std::wcscmp(value, L"1");
     }
 
@@ -63,6 +68,12 @@ namespace {
         }
         if (fix_flickering) {
             hooks::install_flickering_fix(engine);
+        }
+        if (force_af) {
+            hooks::install_anisotropic_filtering(engine);
+        }
+        if (flip_model) {
+            hooks::install_flip_model(engine, allow_tearing);
         }
     }
 
@@ -144,17 +155,22 @@ namespace {
         wcscpy_s(path + size - 4, 5, L".ini");
         skip_intro = enabled(path, L"Intro Skip");
         fix_flickering = enabled(path, L"Flickering Fix");
+        force_af = enabled(path, L"Anisotropic Filtering");
+        flip_model = enabled(path, L"Flip Model");
+        allow_tearing = enabled(path, L"Flip Model", L"AllowTearing");
         if (enabled(path, L"Logging")) {
             wcscpy_s(path + size - 4, 5, L".log");
             log::init(path);
             log::get()->info("WD2_TonkaPatch v{} initializing (PID {})", PATCH_VERSION, GetCurrentProcessId());
             log::get()->info("Intro Skip: {}", skip_intro);
             log::get()->info("Flickering Fix: {}", fix_flickering);
+            log::get()->info("Anisotropic Filtering: {}", force_af);
+            log::get()->info("Flip Model: {}, AllowTearing: {}", flip_model, allow_tearing);
             if (local_build) {
                 log::get()->info("doges.dll in game directory: skipping plugin EAC check");
             }
         }
-        if (!allow_patches() || (!skip_intro && !fix_flickering)) {
+        if (!allow_patches() || (!skip_intro && !fix_flickering && !force_af && !flip_model)) {
             return;
         }
         if (auto engine = GetModuleHandleW(L"Disrupt_64.dll")) {

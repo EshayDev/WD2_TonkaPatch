@@ -4,6 +4,8 @@
 
 - Skip the startup videos and epilepsy warning.
 - Fix flickering lighting and shadows on modern GPUs.
+- Apply 16x anisotropic filtering to material textures at every texture quality setting.
+- Enable flip-model borderless presentation for VRR and uncapped framerates.
 
 ## Installation & Config
 
