@@ -21,6 +21,7 @@ int wmain(int argc, wchar_t **argv) {
     const bool early_defaults = mode == L"early" || mode.starts_with(L"protected") || local;
     const bool movement = mode.starts_with(L"movement-");
     const bool background = mode.starts_with(L"background-");
+    const bool triggers = mode.starts_with(L"triggers-");
     const bool silent = mode == L"silent";
     const bool af = mode == L"af-only" || mode == L"af-mismatch";
     const bool fg = mode == L"fg" || mode == L"fg-mismatch" || mode == L"fg-no-flip" || mode == L"fg-no-dlss";
@@ -29,7 +30,7 @@ int wmain(int argc, wchar_t **argv) {
     const bool dlss = mode == L"dlss-only" || mode == L"dlss-mismatch" || (fg && mode != L"fg-no-dlss");
     const bool protected_session = mode == L"protected" || mode == L"protected-late" || local;
     if (mode != L"early" && mode != L"loaded" && mode != L"disabled" && mode != L"mismatch" &&
-        !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !background) {
+        !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !background && !triggers) {
         return 2;
     }
     const auto dir = fs::absolute(argv[0]).parent_path() / mode;
@@ -40,7 +41,10 @@ int wmain(int argc, wchar_t **argv) {
     std::ofstream(log_path) << "previous session";
     std::ofstream(dir / L"WD2_TonkaPatch.ini")
         << "[Logging]\nEnabled=" << (silent ? "false" : "true")
-        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || background || movement || af || flip || reveal || dlss ? "false" : "true")
+        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || background || movement || af || flip || reveal || dlss || triggers ? "false" : "true")
+        << (early_defaults ? "" : "\n[Impulse Triggers]\nEnabled=")
+        << (early_defaults ? "" : triggers ? "true" : "false")
+        << (mode == L"triggers-zero" ? "\nStrength=0" : "")
         << (early_defaults ? "" : "\n[Disable Pause on Focus Loss]\nEnabled=")
         << (early_defaults ? "" : background ? "true" : "false")
         << (early_defaults ? "" : "\n[High FPS Movement Fix]\nEnabled=")
@@ -94,6 +98,7 @@ int wmain(int argc, wchar_t **argv) {
         if (dlss) test = base + 0x6D29C5F;
         if (movement) test = base + 0x4DCFAE9;
         if (background) test = base + 0x54AC143;
+        if (triggers) test = base + 0x4AFB86F;
         DWORD old {}, ignored {};
         if (!VirtualProtect(test, 1, PAGE_READWRITE, &old)) {
             return 7;
@@ -120,6 +125,8 @@ int wmain(int argc, wchar_t **argv) {
     for (auto rva : {0x7197D50, 0x6ABB5F0, 0x6ABB2F0, 0x6ABB1D0})
         if (base[rva] == 0xE9) return 21;
     const bool keep_running = defaults || (background && !mismatch);
+    const auto vibration_call = defaults || mode == L"triggers-only" ? 0xE9 : 0xE8;
+    if (base[0x68D82CE] != vibration_call || base[0x4AFB868] != vibration_call) return 26;
     if (base[0x54AC145] != 0x74 || base[0x54AC146] != (keep_running ? 0x7C : 0x09)) return 25;
     if ((base[0x4DCFAE8] == 0xE9) != (defaults || (movement && !mismatch))) return 24;
     // These are on-foot motion states, not vehicle controllers. In particular,

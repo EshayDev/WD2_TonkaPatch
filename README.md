@@ -5,6 +5,7 @@
 - Skip the startup videos and epilepsy warning.
 - Keep the game running when it loses focus.
 - Fix sideways sliding when strafing above 60 FPS.
+- Restore impulse trigger rumble on Xbox controllers.
 - Fix flickering lighting and shadows on modern GPUs.
 - Apply 16x anisotropic filtering to material textures at every texture quality setting.
 - Enable flip-model borderless presentation for VRR and uncapped framerates.

@@ -7,6 +7,7 @@
 #include "hooks/anisotropic_filtering.hpp"
 #include "hooks/background_play.hpp"
 #include "hooks/intro_skip.hpp"
+#include "hooks/impulse_triggers.hpp"
 #include "hooks/movement.hpp"
 #include "hooks/flickering.hpp"
 #include "hooks/flip_model.hpp"
@@ -19,6 +20,7 @@ namespace {
     bool local_build {};
     bool skip_intro {};
     bool background_play {};
+    float trigger_strength {};
     bool fix_movement {};
     bool fix_flickering {};
     bool force_af {};
@@ -77,6 +79,7 @@ namespace {
             log::get("hooks.intro_skip")->info("{}", hooks::install_intro_skip(engine));
         }
         if (background_play) hooks::install_background_play(engine);
+        if (trigger_strength > 0) hooks::install_impulse_triggers(engine, trigger_strength);
         if (fix_movement) hooks::install_movement(engine);
         if (proxy_present::enabled && (!dlss_enabled || !flip_model)) {
             log::get()->warn("Frame Generation requires Flip Model and a working DLSS or DLAA mode");
@@ -182,6 +185,11 @@ namespace {
         wcscpy_s(path + size - 4, 5, L".ini");
         skip_intro = enabled(path, L"Intro Skip");
         background_play = enabled(path, L"Disable Pause on Focus Loss");
+        if (enabled(path, L"Impulse Triggers")) {
+            wchar_t value[32] {};
+            GetPrivateProfileStringW(L"Impulse Triggers", L"Strength", L"1.0", value, _countof(value), path);
+            trigger_strength = hooks::parse_trigger_strength(value);
+        }
         fix_movement = enabled(path, L"High FPS Movement Fix");
         fix_flickering = enabled(path, L"Flickering Fix");
         force_af = enabled(path, L"Anisotropic Filtering");
@@ -204,6 +212,7 @@ namespace {
             log::get()->info("WD2_TonkaPatch v{} initializing (PID {})", PATCH_VERSION, GetCurrentProcessId());
             log::get()->info("Intro Skip: {}", skip_intro);
             log::get()->info("Disable Pause on Focus Loss: {}", background_play);
+            log::get()->info("Impulse Triggers: strength {}", trigger_strength);
             log::get()->info("High FPS Movement Fix: {}", fix_movement);
             log::get()->info("Flickering Fix: {}", fix_flickering);
             log::get()->info("Anisotropic Filtering: {}", force_af);
@@ -213,7 +222,8 @@ namespace {
             }
         }
         if (!allow_patches() || (!skip_intro && !fix_flickering && !force_af && !flip_model &&
-                                 !collectibles.any() && !dlss_enabled && !fix_movement && !background_play)) {
+                                 !collectibles.any() && !dlss_enabled && !fix_movement && !background_play &&
+                                 trigger_strength == 0)) {
             return;
         }
         if (auto engine = GetModuleHandleW(L"Disrupt_64.dll")) {

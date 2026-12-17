@@ -27,6 +27,7 @@ configure_file(src/resources/version.rc.in generated/version.rc @ONLY)
 add_library(${PROJECT_NAME} SHARED src/dllmain.cpp src/logger.cpp src/hooks/intro_skip.cpp
     src/hooks/flickering.cpp
     src/hooks/background_play.cpp
+    src/hooks/impulse_triggers.cpp
     src/hooks/movement.cpp
     src/hooks/anisotropic_filtering.cpp
     src/hooks/flip_model.cpp
@@ -45,7 +46,7 @@ target_compile_options(${PROJECT_NAME} PRIVATE /W4 $<$<BOOL:${TONKAPATCH_WERROR}
     $<$<CONFIG:Release>:/Z7>)
 target_link_options(${PROJECT_NAME} PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
 target_link_libraries(${PROJECT_NAME} PRIVATE safetyhook HookingPatterns spdlog::spdlog_header_only NGX::SDK d3dcompiler)
-target_link_libraries(${PROJECT_NAME} PRIVATE Streamline::Headers dxgi)
+target_link_libraries(${PROJECT_NAME} PRIVATE Streamline::Headers dxgi runtimeobject)
 
 add_custom_target(stage_ini ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${PROJECT_NAME}>/streamline"
@@ -77,6 +78,10 @@ if(WD2_ENGINE)
     target_include_directories(movement-check PRIVATE src)
     set_target_properties(movement-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
     add_test(NAME movement-policy COMMAND movement-check)
+    add_executable(triggers-check tools/triggers-check.cpp)
+    target_include_directories(triggers-check PRIVATE src)
+    set_target_properties(triggers-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
+    add_test(NAME triggers-policy COMMAND triggers-check)
     target_include_directories(af-check PRIVATE src)
     target_link_libraries(af-check PRIVATE d3d11)
     set_target_properties(af-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
@@ -102,6 +107,7 @@ if(WD2_ENGINE)
     endforeach()
     foreach(mode IN ITEMS movement-only movement-mismatch
                           background-only background-mismatch
+                          triggers-only triggers-mismatch triggers-zero
                           af-only af-mismatch flip-only flip-mismatch collectibles-only gnomes-only
                           dlss-only dlss-mismatch fg fg-mismatch fg-no-flip fg-no-dlss)
         add_test(NAME ${mode} COMMAND "${local_bin}/WatchDogs2.exe"
