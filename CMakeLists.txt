@@ -26,6 +26,8 @@ set(PLUGIN_NAME "${PROJECT_NAME}")
 configure_file(src/resources/version.rc.in generated/version.rc @ONLY)
 add_library(${PROJECT_NAME} SHARED src/dllmain.cpp src/logger.cpp src/hooks/intro_skip.cpp
     src/hooks/flickering.cpp
+    src/hooks/background_play.cpp
+    src/hooks/movement.cpp
     src/hooks/anisotropic_filtering.cpp
     src/hooks/flip_model.cpp
     src/hooks/proxy_present.cpp
@@ -71,6 +73,10 @@ endif()
 if(WD2_ENGINE)
     enable_testing()
     add_executable(af-check tools/af-check.cpp)
+    add_executable(movement-check tools/movement-check.cpp)
+    target_include_directories(movement-check PRIVATE src)
+    set_target_properties(movement-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
+    add_test(NAME movement-policy COMMAND movement-check)
     target_include_directories(af-check PRIVATE src)
     target_link_libraries(af-check PRIVATE d3d11)
     set_target_properties(af-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
@@ -94,7 +100,9 @@ if(WD2_ENGINE)
         add_test(NAME intro-${mode} COMMAND "${local_bin}/WatchDogs2.exe"
             "$<TARGET_FILE:${PROJECT_NAME}>" "${WD2_ENGINE}" ${mode})
     endforeach()
-    foreach(mode IN ITEMS af-only af-mismatch flip-only flip-mismatch collectibles-only gnomes-only
+    foreach(mode IN ITEMS movement-only movement-mismatch
+                          background-only background-mismatch
+                          af-only af-mismatch flip-only flip-mismatch collectibles-only gnomes-only
                           dlss-only dlss-mismatch fg fg-mismatch fg-no-flip fg-no-dlss)
         add_test(NAME ${mode} COMMAND "${local_bin}/WatchDogs2.exe"
             "$<TARGET_FILE:${PROJECT_NAME}>" "${WD2_ENGINE}" ${mode})

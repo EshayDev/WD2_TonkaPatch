@@ -18,6 +18,9 @@ int wmain(int argc, wchar_t **argv) {
     namespace fs                 = std::filesystem;
     const std::wstring_view mode = argv[3];
     const bool local = mode == L"local";
+    const bool early_defaults = mode == L"early" || mode.starts_with(L"protected") || local;
+    const bool movement = mode.starts_with(L"movement-");
+    const bool background = mode.starts_with(L"background-");
     const bool silent = mode == L"silent";
     const bool af = mode == L"af-only" || mode == L"af-mismatch";
     const bool fg = mode == L"fg" || mode == L"fg-mismatch" || mode == L"fg-no-flip" || mode == L"fg-no-dlss";
@@ -26,7 +29,7 @@ int wmain(int argc, wchar_t **argv) {
     const bool dlss = mode == L"dlss-only" || mode == L"dlss-mismatch" || (fg && mode != L"fg-no-dlss");
     const bool protected_session = mode == L"protected" || mode == L"protected-late" || local;
     if (mode != L"early" && mode != L"loaded" && mode != L"disabled" && mode != L"mismatch" &&
-        !protected_session && !silent && !af && !flip && !reveal && !dlss) {
+        !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !background) {
         return 2;
     }
     const auto dir = fs::absolute(argv[0]).parent_path() / mode;
@@ -37,7 +40,13 @@ int wmain(int argc, wchar_t **argv) {
     std::ofstream(log_path) << "previous session";
     std::ofstream(dir / L"WD2_TonkaPatch.ini")
         << "[Logging]\nEnabled=" << (silent ? "false" : "true")
-        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || af || flip || reveal || dlss ? "false" : "true")
+        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || background || movement || af || flip || reveal || dlss ? "false" : "true")
+        << (early_defaults ? "" : "\n[Disable Pause on Focus Loss]\nEnabled=")
+        << (early_defaults ? "" : background ? "true" : "false")
+        << (early_defaults ? "" : "\n[High FPS Movement Fix]\nEnabled=")
+        << (early_defaults ? "" : movement ? "true" : "false")
+        << (movement ? "\n[High FPS Vehicle Fix]\nEnabled=true" : "") // Legacy INIs must not throttle animation.
+        << (movement ? "\n[High FPS Ragdoll Fix]\nEnabled=true" : "")
         << "\n[DLSS]\nMode=" << (dlss ? "Quality" : "Off")
         << (fg ? "\n[Frame Generation]\nEnabled=true" : "")
         << "\n[Collectibles Reveal]\nMoneyBags=" << (mode == L"collectibles-only" ? "true" : "false")
@@ -83,6 +92,8 @@ int wmain(int argc, wchar_t **argv) {
             test = base + 0x6EF83DF;
         }
         if (dlss) test = base + 0x6D29C5F;
+        if (movement) test = base + 0x4DCFAE9;
+        if (background) test = base + 0x54AC143;
         DWORD old {}, ignored {};
         if (!VirtualProtect(test, 1, PAGE_READWRITE, &old)) {
             return 7;
@@ -105,6 +116,20 @@ int wmain(int argc, wchar_t **argv) {
         return 9;
     }
     const bool enabled = mode == L"early" || mode == L"loaded" || local || silent;
+    const bool defaults = mode == L"early" || local;
+    for (auto rva : {0x7197D50, 0x6ABB5F0, 0x6ABB2F0, 0x6ABB1D0})
+        if (base[rva] == 0xE9) return 21;
+    const bool keep_running = defaults || (background && !mismatch);
+    if (base[0x54AC145] != 0x74 || base[0x54AC146] != (keep_running ? 0x7C : 0x09)) return 25;
+    if ((base[0x4DCFAE8] == 0xE9) != (defaults || (movement && !mismatch))) return 24;
+    // These are on-foot motion states, not vehicle controllers. In particular,
+    // 4D71A45 and 4D737F3 bracket the player standing state's locomotion update.
+    for (auto rva : {0x4D71800, 0x4D7186A, 0x4D7191F, 0x4D719A0, 0x4D71A45, 0x4D71B0F,
+                     0x4D71B60, 0x4D73300, 0x4D7346F, 0x4D734BE, 0x4D73635, 0x4D73684,
+                     0x4D73840, 0x4D73890, 0x4D7256E, 0x4D737F3, 0x4D738F0, 0x4D7267B})
+        if (base[rva] != 0x53) return 22;
+    // Legacy settings must leave the wheeled controller and steering input alone.
+    if (base[0x7090D10] != 0x53 || base[0x70939EB] != 0xF3 || base[0x6B7FBA7] != 0xF3) return 23;
     for (auto rva : {0x6D6F152, 0x6D29AE8, 0x6EF0904, 0x6EAD880, 0x6EB5890}) {
         if ((base[rva] == 0xE9) != (dlss && !mismatch)) {
             std::printf("Unexpected DLSS hook state at RVA %x.\n", rva);

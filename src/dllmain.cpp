@@ -5,7 +5,9 @@
 #include <TlHelp32.h>
 
 #include "hooks/anisotropic_filtering.hpp"
+#include "hooks/background_play.hpp"
 #include "hooks/intro_skip.hpp"
+#include "hooks/movement.hpp"
 #include "hooks/flickering.hpp"
 #include "hooks/flip_model.hpp"
 #include "hooks/proxy_present.hpp"
@@ -16,6 +18,8 @@
 namespace {
     bool local_build {};
     bool skip_intro {};
+    bool background_play {};
+    bool fix_movement {};
     bool fix_flickering {};
     bool force_af {};
     bool flip_model {};
@@ -72,6 +76,8 @@ namespace {
         if (skip_intro) {
             log::get("hooks.intro_skip")->info("{}", hooks::install_intro_skip(engine));
         }
+        if (background_play) hooks::install_background_play(engine);
+        if (fix_movement) hooks::install_movement(engine);
         if (proxy_present::enabled && (!dlss_enabled || !flip_model)) {
             log::get()->warn("Frame Generation requires Flip Model and a working DLSS or DLAA mode");
             proxy_present::enabled = false;
@@ -175,6 +181,8 @@ namespace {
         }
         wcscpy_s(path + size - 4, 5, L".ini");
         skip_intro = enabled(path, L"Intro Skip");
+        background_play = enabled(path, L"Disable Pause on Focus Loss");
+        fix_movement = enabled(path, L"High FPS Movement Fix");
         fix_flickering = enabled(path, L"Flickering Fix");
         force_af = enabled(path, L"Anisotropic Filtering");
         flip_model = enabled(path, L"Flip Model");
@@ -195,6 +203,8 @@ namespace {
             log::init(path);
             log::get()->info("WD2_TonkaPatch v{} initializing (PID {})", PATCH_VERSION, GetCurrentProcessId());
             log::get()->info("Intro Skip: {}", skip_intro);
+            log::get()->info("Disable Pause on Focus Loss: {}", background_play);
+            log::get()->info("High FPS Movement Fix: {}", fix_movement);
             log::get()->info("Flickering Fix: {}", fix_flickering);
             log::get()->info("Anisotropic Filtering: {}", force_af);
             log::get()->info("Flip Model: {}, AllowTearing: {}", flip_model, allow_tearing);
@@ -203,7 +213,7 @@ namespace {
             }
         }
         if (!allow_patches() || (!skip_intro && !fix_flickering && !force_af && !flip_model &&
-                                 !collectibles.any() && !dlss_enabled)) {
+                                 !collectibles.any() && !dlss_enabled && !fix_movement && !background_play)) {
             return;
         }
         if (auto engine = GetModuleHandleW(L"Disrupt_64.dll")) {
