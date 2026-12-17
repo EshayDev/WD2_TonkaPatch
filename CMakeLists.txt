@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(WD2_TonkaPatch VERSION 0.2.1 LANGUAGES CXX RC)
+project(WD2_TonkaPatch VERSION 0.2.2 LANGUAGES CXX RC)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "WD2_TonkaPatch requires Windows x64")
