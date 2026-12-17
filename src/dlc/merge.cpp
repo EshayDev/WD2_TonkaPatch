@@ -238,13 +238,15 @@ bool dlc::update(const std::filesystem::path &file) {
     // Never overwrite an earlier backup. Stage on the same volume and only
     // replace the profile if it still matches the snapshot we parsed.
     auto backup = file;
-    backup += L".TonkaPatch.bak";
-    if (fs::exists(backup))
-        backup += L"." + std::to_wstring(GetTickCount64()) + L".bak";
+    backup += L".tonka";
+    if (fs::exists(backup)) {
+        backup = file;
+        backup += L"." + std::to_wstring(GetTickCount64()) + L".tonka";
+    }
     if (!CopyFileW(file.c_str(), backup.c_str(), TRUE))
         throw std::runtime_error("Cannot back up 1.save");
     auto temp = file;
-    temp += L".TonkaPatch.tmp";
+    temp += L".tmp";
     HANDLE output = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                                 FILE_ATTRIBUTE_NORMAL, nullptr);
     if (output == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot stage 1.save");

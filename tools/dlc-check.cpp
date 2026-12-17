@@ -50,7 +50,7 @@ int wmain(int argc, wchar_t **argv) {
     try { dlc::merge(truncated); return 2; } catch (const std::runtime_error &) {}
     const bool changed = dlc::update(file);
     auto result = read(file);
-    if (changed && read(dir / "1.save.TonkaPatch.bak") != original) return 3;
+    if (changed && read(dir / "1.save.tonka") != original) return 3;
     if (argc == 1 && !changed) return 4;
     if (argc == 1 && (result[result.size() - 5] != 254 ||
         result[result.size() - 4] != 248)) return 7; // 8 + 209 records + 31 nested products.
@@ -85,7 +85,7 @@ int wmain(int argc, wchar_t **argv) {
     if (argc > 1) std::cout << file << '\n';
     else {
         fs::remove(file);
-        fs::remove(dir / "1.save.TonkaPatch.bak");
+        fs::remove(dir / "1.save.tonka");
         fs::remove(dir);
     }
 }
