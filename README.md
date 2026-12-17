@@ -4,6 +4,7 @@
 
 - Skip the startup videos and epilepsy warning.
 - Keep the game running when it loses focus.
+- Limit CPU affinity to prevent crashes on processors with more than 16 threads.
 - Fix sideways sliding when strafing above 60 FPS.
 - Restore impulse trigger rumble on Xbox controllers.
 - Fix flickering lighting and shadows on modern GPUs.

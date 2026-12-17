@@ -27,6 +27,7 @@ configure_file(src/resources/version.rc.in generated/version.rc @ONLY)
 add_library(${PROJECT_NAME} SHARED src/dllmain.cpp src/logger.cpp src/hooks/intro_skip.cpp
     src/hooks/flickering.cpp
     src/hooks/background_play.cpp
+    src/hooks/cpu_limit.cpp
     src/hooks/impulse_triggers.cpp
     src/hooks/movement.cpp
     src/hooks/anisotropic_filtering.cpp
@@ -107,6 +108,7 @@ if(WD2_ENGINE)
     endforeach()
     foreach(mode IN ITEMS movement-only movement-mismatch
                           background-only background-mismatch
+                          cpu-only cpu-delay cpu-invalid cpu-sparse cpu-small
                           triggers-only triggers-mismatch triggers-zero
                           af-only af-mismatch flip-only flip-mismatch collectibles-only gnomes-only
                           dlss-only dlss-mismatch fg fg-mismatch fg-no-flip fg-no-dlss)

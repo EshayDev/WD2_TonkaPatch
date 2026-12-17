@@ -6,6 +6,7 @@
 
 #include "hooks/anisotropic_filtering.hpp"
 #include "hooks/background_play.hpp"
+#include "hooks/cpu_limit.hpp"
 #include "hooks/intro_skip.hpp"
 #include "hooks/impulse_triggers.hpp"
 #include "hooks/movement.hpp"
@@ -20,6 +21,7 @@ namespace {
     bool local_build {};
     bool skip_intro {};
     bool background_play {};
+    hooks::CpuLimit cpu_limit {};
     float trigger_strength {};
     bool fix_movement {};
     bool fix_flickering {};
@@ -73,8 +75,23 @@ namespace {
         return complete;
     }
 
+    DWORD WINAPI delayed_cpu_limit(void *) {
+        Sleep(cpu_limit.delay_seconds * 1000);
+        if (allow_patches()) hooks::apply_cpu_limit(cpu_limit.max_cores);
+        return 0;
+    }
+
     void install(HMODULE engine) noexcept {
         log::get()->info("Disrupt_64.dll at {}", static_cast<void *>(engine));
+        if (cpu_limit.max_cores) {
+            if (!cpu_limit.delay_seconds) {
+                hooks::apply_cpu_limit(cpu_limit.max_cores);
+            } else if (HANDLE thread = CreateThread(nullptr, 0, delayed_cpu_limit, nullptr, 0, nullptr)) {
+                CloseHandle(thread);
+            } else {
+                log::get()->warn("Could not schedule CPU core limit");
+            }
+        }
         if (skip_intro) {
             log::get("hooks.intro_skip")->info("{}", hooks::install_intro_skip(engine));
         }
@@ -184,6 +201,8 @@ namespace {
         }
         wcscpy_s(path + size - 4, 5, L".ini");
         skip_intro = enabled(path, L"Intro Skip");
+        const bool limit_cpu = enabled(path, L"CPU Core Limit", L"Enabled", L"false");
+        if (limit_cpu) cpu_limit = hooks::read_cpu_limit(path);
         background_play = enabled(path, L"Disable Pause on Focus Loss");
         if (enabled(path, L"Impulse Triggers")) {
             wchar_t value[32] {};
@@ -211,6 +230,10 @@ namespace {
             log::init(path);
             log::get()->info("WD2_TonkaPatch v{} initializing (PID {})", PATCH_VERSION, GetCurrentProcessId());
             log::get()->info("Intro Skip: {}", skip_intro);
+            if (limit_cpu && !cpu_limit.max_cores)
+                log::get()->warn("Invalid CPU Core Limit settings. Leaving affinity unchanged.");
+            else if (limit_cpu)
+                log::get()->info("CPU Core Limit: {}, delay {} s", cpu_limit.max_cores, cpu_limit.delay_seconds);
             log::get()->info("Disable Pause on Focus Loss: {}", background_play);
             log::get()->info("Impulse Triggers: strength {}", trigger_strength);
             log::get()->info("High FPS Movement Fix: {}", fix_movement);
@@ -223,7 +246,7 @@ namespace {
         }
         if (!allow_patches() || (!skip_intro && !fix_flickering && !force_af && !flip_model &&
                                  !collectibles.any() && !dlss_enabled && !fix_movement && !background_play &&
-                                 trigger_strength == 0)) {
+                                 trigger_strength == 0 && !cpu_limit.max_cores)) {
             return;
         }
         if (auto engine = GetModuleHandleW(L"Disrupt_64.dll")) {

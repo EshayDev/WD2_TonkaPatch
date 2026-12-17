@@ -1,6 +1,7 @@
 // Stand in for the launcher. Map the local engine without running its entry
 // point or resolving dependencies. Never call the export returned below.
 #include <cstdio>
+#include <bit>
 #include <cstring>
 
 #include <filesystem>
@@ -22,6 +23,14 @@ int wmain(int argc, wchar_t **argv) {
     const bool movement = mode.starts_with(L"movement-");
     const bool background = mode.starts_with(L"background-");
     const bool triggers = mode.starts_with(L"triggers-");
+    const bool cpu = mode.starts_with(L"cpu-");
+    DWORD_PTR original {}, system {};
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &original, &system)) return 27;
+    if (mode == L"cpu-sparse" || mode == L"cpu-small") {
+        auto subset = original & (mode == L"cpu-sparse" ? 0xAAAAAAAAAAAAAAAAULL : 0x3ULL);
+        if (subset && !SetProcessAffinityMask(GetCurrentProcess(), subset)) return 28;
+        if (subset) original = subset;
+    }
     const bool silent = mode == L"silent";
     const bool af = mode == L"af-only" || mode == L"af-mismatch";
     const bool fg = mode == L"fg" || mode == L"fg-mismatch" || mode == L"fg-no-flip" || mode == L"fg-no-dlss";
@@ -30,7 +39,7 @@ int wmain(int argc, wchar_t **argv) {
     const bool dlss = mode == L"dlss-only" || mode == L"dlss-mismatch" || (fg && mode != L"fg-no-dlss");
     const bool protected_session = mode == L"protected" || mode == L"protected-late" || local;
     if (mode != L"early" && mode != L"loaded" && mode != L"disabled" && mode != L"mismatch" &&
-        !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !background && !triggers) {
+        !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !background && !triggers && !cpu) {
         return 2;
     }
     const auto dir = fs::absolute(argv[0]).parent_path() / mode;
@@ -41,7 +50,11 @@ int wmain(int argc, wchar_t **argv) {
     std::ofstream(log_path) << "previous session";
     std::ofstream(dir / L"WD2_TonkaPatch.ini")
         << "[Logging]\nEnabled=" << (silent ? "false" : "true")
-        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || background || movement || af || flip || reveal || dlss || triggers ? "false" : "true")
+        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || background || movement || af || flip || reveal || dlss || triggers || cpu ? "false" : "true")
+        << (cpu || (protected_session && !local) ? "\n[CPU Core Limit]\nEnabled=true" : "")
+        << (mode == L"cpu-delay" ? "\nMaxCores=2\nDelaySeconds=1" : "")
+        << (mode == L"cpu-sparse" || (protected_session && !local) ? "\nMaxCores=2" : "")
+        << (mode == L"cpu-invalid" ? "\nMaxCores=0" : "")
         << (early_defaults ? "" : "\n[Impulse Triggers]\nEnabled=")
         << (early_defaults ? "" : triggers ? "true" : "false")
         << (mode == L"triggers-zero" ? "\nStrength=0" : "")
@@ -122,6 +135,21 @@ int wmain(int argc, wchar_t **argv) {
     }
     const bool enabled = mode == L"early" || mode == L"loaded" || local || silent;
     const bool defaults = mode == L"early" || local;
+    DWORD_PTR current {};
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &current, &system)) return 29;
+    if (mode == L"cpu-delay") {
+        if (current != original) return 30;
+        for (int i = 0; i < 60 && current == original; ++i) {
+            Sleep(50);
+            if (!GetProcessAffinityMask(GetCurrentProcess(), &current, &system)) return 31;
+        }
+    }
+    auto expected = original;
+    if (cpu && mode != L"cpu-invalid") {
+        int limit = mode == L"cpu-sparse" || mode == L"cpu-delay" ? 2 : 15;
+        while (std::popcount(expected) > limit) expected ^= std::bit_floor(expected);
+    }
+    if (current != expected) return 32;
     for (auto rva : {0x7197D50, 0x6ABB5F0, 0x6ABB2F0, 0x6ABB1D0})
         if (base[rva] == 0xE9) return 21;
     const bool keep_running = defaults || (background && !mismatch);
