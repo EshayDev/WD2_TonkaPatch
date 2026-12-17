@@ -1,0 +1,39 @@
+# WD2_TonkaTools
+
+Load Watch_Dogs 2 data packs in a configurable order without replacing the game's archives.
+
+## Installation
+
+Place `WD2_TonkaTools.asi` and `WD2_TonkaTools.ini` beside `WatchDogs2.exe`. Use Ultimate ASI Loader and play offline with Easy Anti-Cheat disabled. TonkaPatch is optional.
+
+Put each pack in its own folder under `data_win64\TonkaTools`. Use game-relative loose paths or a matching FAT/DAT pair named after the folder or `patch3`. A pair takes precedence over loose files in the same folder. Flat pairs are also supported. Use uncompressed WD2 FAT5 v11 packs or compatible stock-format archives. Native DLLs, ASIs and ScriptHook mods are not data packs.
+
+Launch once to discover packs. Move entire sections higher in the INI to give them priority. The first enabled pack wins each conflicting file. Check `WD2_TonkaTools.log` for conflicts. Restart after changes. Keep external patch3 archives separate from the game root if you want TonkaTools to control their order.
+
+An optional `pack.ini` can supply a display name, description, initial state and comma-separated folder IDs for initial placement:
+
+```ini
+[Pack]
+Name=Example
+Description=Replace the example texture.
+Enabled=true
+Before=City Textures
+```
+
+## Building
+
+From the TonkaTools directory:
+
+```powershell
+cmake -S . -B ../build/tt -A x64 -T ClangCL
+cmake --build ../build/tt --config Release
+ctest --test-dir ../build/tt -C Release
+```
+
+## Acknowledgements
+
+- [Gibbed](https://github.com/gibbed) for [Disrupt Tools](https://github.com/gibbed/Gibbed.Disrupt).
+- [ThirteenAG](https://github.com/ThirteenAG) for [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader).
+- [cursey](https://github.com/cursey) for [safetyhook](https://github.com/cursey/safetyhook).
+- [metayeti](https://github.com/metayeti) for [mINI](https://github.com/metayeti/mINI).
+- [gabime](https://github.com/gabime) for [spdlog](https://github.com/gabime/spdlog).
