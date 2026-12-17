@@ -68,13 +68,15 @@ namespace {
 } // namespace
 
 void hooks::install_anisotropic_filtering(HMODULE engine) noexcept {
-    if (!win32::matches_build(engine, 0x59774D30, 0xC0B3000)) {
+    if (!win32::supported_engine(engine)) {
         log::get()->warn("Unsupported Disrupt build");
         return;
     }
     auto *base   = reinterpret_cast<unsigned char *>(engine);
-    auto *loader = base + 0x6EF6560;
-    auto *setup  = base + 0x6F199D3;
+    const bool ubi = win32::ubisoft(engine);
+    const bool plus = win32::plus(engine);
+    auto *loader = base + (plus ? 0xFB92D50 : ubi ? 0xD137850 : 0x6EF6560);
+    auto *setup  = base + (plus ? 0xFC46756 : ubi ? 0xD1D6726 : 0x6F199D3);
     // clang-format off
     constexpr unsigned char entry[] {
         0x48, 0x89, 0x5c, 0x24, 0x10, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57,

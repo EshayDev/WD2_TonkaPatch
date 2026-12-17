@@ -1,6 +1,7 @@
 // Stand in for the launcher. Map the local engine without running its entry
 // point or resolving dependencies. Never call the export returned below.
 #include <cstdio>
+#include <array>
 #include <bit>
 #include <cstring>
 
@@ -90,13 +91,40 @@ int wmain(int argc, wchar_t **argv) {
     auto *base = reinterpret_cast<unsigned char *>(engine);
     auto *nt   = reinterpret_cast<IMAGE_NT_HEADERS *>(
         base + reinterpret_cast<IMAGE_DOS_HEADER *>(base)->e_lfanew);
-    if (nt->OptionalHeader.SizeOfImage != 0xC0B3000 || nt->FileHeader.TimeDateStamp != 0x59774D30) {
+    const bool plus = nt->OptionalHeader.SizeOfImage == 0x19E7A000 && nt->FileHeader.TimeDateStamp == 0x5D7640FC;
+    const bool ubi = plus || (nt->OptionalHeader.SizeOfImage == 0x153E1000 && nt->FileHeader.TimeDateStamp == 0x5D5FF129);
+    if (!ubi && (nt->OptionalHeader.SizeOfImage != 0xC0B3000 || nt->FileHeader.TimeDateStamp != 0x59774D30)) {
         return 5;
     }
-    constexpr DWORD          branches[] {0x550D60C, 0x550D56E, 0x550B241};
-    constexpr unsigned char  distances[] {8, 11, 12};
+    const DWORD branches[] {ubi ? 0xAFED86u : 0x550D60Cu, ubi ? 0xAFCB16u : 0x550D56Eu, 0x550B241};
+    const int distances[] {ubi ? 7 : 8, ubi ? 7 : 11, 12};
+    const int count = ubi ? 2 : 3;
+    const auto focus = plus ? 0x8985615 : ubi ? 0x7B50DD5 : 0x54AC145;
+    const auto strafe = ubi ? 0x41B0CD : 0x4DCFAE8;
+    const auto stop = plus ? 0x5192756 : ubi ? 0x4F38606 : 0x4AFB868;
+    const auto history = plus ? 0xEDD2FF9 : ubi ? 0xC1F9A39 : 0x6D29C5F;
+    const auto render = plus ? std::array{0xEEA46E7, 0xEDD2E82, 0xFB6FC64, 0xF9EBB80, 0xFA2F9A1}
+                        : ubi ? std::array{0xC2BB0B7, 0xC1F98C2, 0xD118D64, 0xCFCEFA0, 0xD006811}
+                            : std::array{0x6D6F152, 0x6D29AE8, 0x6EF0904, 0x6EAD880, 0x6EB5890};
+    const auto swap = plus ? std::array{0xFB7D520, 0xFBA2FE7, 0xFBA3015, 0xFBA2F60, 0xFBA2812, 0xFC1252D, 0xFB9A3F7}
+                      : ubi ? std::array{0xD125760, 0xD145997, 0xD1459C5, 0xD145910, 0xD145542, 0xD1AB2CD, 0xD13E357}
+                          : std::array{0x6EF2A00, 0x6EFA309, 0x6EFA339, 0x6EFA282, 0x6EFA192, 0x6F0DE24, 0x6EF83DD};
+    const auto samplers = plus ? std::array{0xFB92D50, 0xFC46762}
+                          : ubi ? std::array{0xD137850, 0xD1D6732} : std::array{0x6EF6560, 0x6F199DF};
+    // DONT_RESOLVE_DLL_REFERENCES skips import resolution. Populate just the
+    // device slot to exercise the shared flickering/DLSS path without a GPU.
+    auto **device = reinterpret_cast<FARPROC *>(base + (ubi ? 0x34FBA30 : 0x8443B10));
+    FARPROC create_device {};
+    if (dlss) {
+        const auto d3d = LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!d3d || !(create_device = GetProcAddress(d3d, "D3D11CreateDevice"))) return 36;
+        DWORD old {}, ignored {};
+        if (!VirtualProtect(device, sizeof(*device), PAGE_READWRITE, &old)) return 37;
+        *device = create_device;
+        if (!VirtualProtect(device, sizeof(*device), old, &ignored)) return 38;
+    }
     MEMORY_BASIC_INFORMATION before[3] {};
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < count; ++i) {
         auto *branch = base + branches[i];
         if (branch[0] != 0x75 || branch[1] != distances[i] ||
             !VirtualQuery(branch, &before[i], sizeof(before[i]))) {
@@ -105,15 +133,15 @@ int wmain(int argc, wchar_t **argv) {
     }
     const bool mismatch = mode.ends_with(L"mismatch");
     if (mismatch) {
-        // A mismatch in the last signature must leave the first two untouched too.
-        auto *test = mode == L"af-mismatch" ? base + 0x6F199E6 : base + branches[2] - 1;
+        // A mismatch in the last signature must leave the other sites untouched.
+        auto *test = mode == L"af-mismatch" ? base + samplers.back() + 7 : base + branches[count - 1] - 1;
         if (flip) {
-            test = base + 0x6EF83DF;
+            test = base + swap.back() + 2;
         }
-        if (dlss) test = base + 0x6D29C5F;
-        if (movement) test = base + 0x4DCFAE9;
-        if (background) test = base + 0x54AC143;
-        if (triggers) test = base + 0x4AFB86F;
+        if (dlss) test = base + history;
+        if (movement) test = base + strafe + 1;
+        if (background) test = base + focus - 2;
+        if (triggers) test = base + stop + 7;
         DWORD old {}, ignored {};
         if (!VirtualProtect(test, 1, PAGE_READWRITE, &old)) {
             return 7;
@@ -152,46 +180,51 @@ int wmain(int argc, wchar_t **argv) {
         while (std::popcount(expected) > limit) expected ^= std::bit_floor(expected);
     }
     if (current != expected) return 32;
-    for (auto rva : {0x7197D50, 0x6ABB5F0, 0x6ABB2F0, 0x6ABB1D0})
+    if (ubi && (base[plus ? 0x174070ED : 0x12F3D2FD] == 0xE9) !=
+                   (cpu && mode != L"cpu-invalid")) return 40;
+    if (dlss && ((*device == create_device) != mismatch || !*device)) return 39;
+    if (!ubi) for (auto rva : {0x7197D50, 0x6ABB5F0, 0x6ABB2F0, 0x6ABB1D0})
         if (base[rva] == 0xE9) return 21;
     const bool keep_running = defaults || (background && !mismatch);
     const auto vibration_call = defaults || mode == L"triggers-only" ? 0xE9 : 0xE8;
-    if (base[0x68D82CE] != vibration_call || base[0x4AFB868] != vibration_call) return 26;
-    if (base[0x54AC145] != 0x74 || base[0x54AC146] != (keep_running ? 0x7C : 0x09)) return 25;
-    if ((base[0x4DCFAE8] == 0xE9) != (defaults || (movement && !mismatch))) return 24;
+    if (base[plus ? 0xD9026C5 : ubi ? 0xB0A7AF5 : 0x68D82CE] != vibration_call || base[stop] != vibration_call) return 26;
+    if (base[focus] != 0x74 || base[focus+1] != (keep_running ? (ubi ? 0x7B : 0x7C) : 0x09)) return 25;
+    if ((base[strafe] == 0xE9) != (defaults || (movement && !mismatch))) return 24;
     // These are on-foot motion states, not vehicle controllers. In particular,
     // 4D71A45 and 4D737F3 bracket the player standing state's locomotion update.
-    for (auto rva : {0x4D71800, 0x4D7186A, 0x4D7191F, 0x4D719A0, 0x4D71A45, 0x4D71B0F,
+    if (!ubi) for (auto rva : {0x4D71800, 0x4D7186A, 0x4D7191F, 0x4D719A0, 0x4D71A45, 0x4D71B0F,
                      0x4D71B60, 0x4D73300, 0x4D7346F, 0x4D734BE, 0x4D73635, 0x4D73684,
                      0x4D73840, 0x4D73890, 0x4D7256E, 0x4D737F3, 0x4D738F0, 0x4D7267B})
         if (base[rva] != 0x53) return 22;
     // Legacy settings must leave the wheeled controller and steering input alone.
-    if (base[0x7090D10] != 0x53 || base[0x70939EB] != 0xF3 || base[0x6B7FBA7] != 0xF3) return 23;
-    for (auto rva : {0x6D6F152, 0x6D29AE8, 0x6EF0904, 0x6EAD880, 0x6EB5890}) {
+    if (!ubi && (base[0x7090D10] != 0x53 || base[0x70939EB] != 0xF3 || base[0x6B7FBA7] != 0xF3)) return 23;
+    for (auto rva : render) {
         if ((base[rva] == 0xE9) != (dlss && !mismatch)) {
             std::printf("Unexpected DLSS hook state at RVA %x.\n", rva);
             return 19;
         }
     }
-    if ((base[0x6D29C5F] == 0xE9) != (mode == L"fg")) return 20;
-    if ((base[0x5EC4650] == 0xE9) != reveal ||
-        (base[0x5D30E5A] == 0xE9) != (mode == L"gnomes-only")) {
+    if ((base[history] == 0xE9) != (mode == L"fg")) return 20;
+    if ((base[ubi ? 0x11B5A7F : 0x5EC4650] == 0xE9) != reveal ||
+        (base[ubi ? 0x1039BB5 : 0x5D30E5A] == 0xE9) != (mode == L"gnomes-only")) {
         return 18;
     }
-    for (const auto rva : {0x6EF2A00, 0x6EFA309, 0x6EFA339, 0x6EFA282, 0x6EFA192, 0x6F0DE24, 0x6EF83DD}) {
-        const auto stock = rva == 0x6EFA192 ? 0x41 : 0xFF;
+    for (const auto rva : swap) {
+        const auto stock = rva == swap[4] ? 0x41 : 0xFF;
         if (base[rva] != ((flip && mode != L"flip-mismatch") || local ? 0xE9 : stock)) {
             std::printf("Unexpected flip hook state at RVA %x.\n", rva);
             return 17;
         }
     }
-    for (const auto rva : {0x6EF6560, 0x6F199DF}) {
+    for (const auto rva : samplers) {
         if (base[rva] != (mode == L"af-only" ? 0xE9 : 0x48)) {
             std::printf("Unexpected sampler hook state at RVA %x.\n", rva);
             return 16;
         }
     }
-    for (int i = 0; i < 3; ++i) {
+    if (ubi && *reinterpret_cast<unsigned char **>(base + 0x367F9D8) !=
+                   base + (enabled ? 0xAFED68 : 0xAFECD0)) return 35;
+    for (int i = 0; i < count; ++i) {
         const auto              *branch = base + branches[i];
         MEMORY_BASIC_INFORMATION after {};
         if (!VirtualQuery(branch, &after, sizeof(after)) || before[i].Protect != after.Protect ||

@@ -4,7 +4,7 @@ Load Watch_Dogs 2 data packs in a configurable order without replacing the game'
 
 ## Installation
 
-Place `WD2_TonkaTools.asi` and `WD2_TonkaTools.ini` beside `WatchDogs2.exe`. Use Ultimate ASI Loader and play offline with Easy Anti-Cheat disabled. TonkaPatch is optional.
+Place `WD2_TonkaTools.asi` and `WD2_TonkaTools.ini` beside `WatchDogs2.exe` in `bin` for Steam and Ubisoft Connect, or `bin_plus` for Ubisoft+. Use Ultimate ASI Loader and play offline with Easy Anti-Cheat disabled. TonkaPatch is optional.
 
 Put each pack in its own folder under `data_win64\TonkaTools`. Use game-relative loose paths or a matching FAT/DAT pair named after the folder or `patch3`. A pair takes precedence over loose files in the same folder. Flat pairs are also supported. Use uncompressed WD2 FAT5 v11 packs or compatible stock-format archives. Native DLLs, ASIs and ScriptHook mods are not data packs.
 

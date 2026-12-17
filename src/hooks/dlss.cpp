@@ -426,7 +426,7 @@ void watch(Device *device) noexcept {
 bool install(HMODULE engine) noexcept {
     // Only override the effective MSAA sample count and TXAA predicate. Leave
     // the profile's MultiSampleMode getter and serialized setting untouched.
-    if (!win32::matches_build(engine, 0x59774D30, 0xC0B3000)) return false;
+    if (!win32::supported_engine(engine)) return false;
     wchar_t path[32768] {};
     const DWORD length = GetModuleFileNameW(nullptr, path, _countof(path));
     if (!length || length >= _countof(path)) return false;
@@ -439,18 +439,25 @@ bool install(HMODULE engine) noexcept {
     }
     auto *base = reinterpret_cast<unsigned char *>(engine);
     constexpr unsigned char samples[] {0x83,0xb9,0x8c,0x01,0,0,0,0x75,0x22,0x8b,0x81,0x84,1,0,0};
-    constexpr unsigned char txaa[] {0x53,0x48,0x83,0xec,0x20,0x48,0x89,0xcb,0x48,0x8b,0x0d,0xb9,0xf1};
+    constexpr unsigned char txaa[] {0x53,0x48,0x83,0xec,0x20,0x48,0x89,0xcb,0x48,0x8b,0x0d,0xb9,0xf1,0x17,0xfd};
+    constexpr unsigned char ubi_txaa[] {0x53,0x48,0x83,0xec,0x20,0x48,0x89,0xcb,0x48,0x8b,0x0d,0x38,0xe2,0x02,0xf7};
+    constexpr unsigned char plus_txaa[] {0x53,0x48,0x83,0xec,0x20,0x48,0x89,0xcb,0x48,0x8b,0x0d,0xa8,0x50,0x60,0xf4};
     constexpr unsigned char submit[] {0x48,0x8b,0x95,0xd0,0,0,0,0x45,0x31,0xc0,0x48,0x89,0xf9,
                                      0xff,0x90,0xd0,1,0,0,0x48,0x8d,0x4e,8,0xe8};
-    if (std::memcmp(base + 0x6EAD880, samples, sizeof(samples)) ||
-        std::memcmp(base + 0x6EF08F1, submit, sizeof(submit)) ||
-        std::memcmp(base + 0x6EB5890, txaa, sizeof(txaa))) return false;
+    const bool ubi = win32::ubisoft(engine);
+    const bool plus = win32::plus(engine);
+    auto *sample_entry = base + (plus ? 0xF9EBB80 : ubi ? 0xCFCEFA0 : 0x6EAD880);
+    auto *submit_site = base + (plus ? 0xFB6FC51 : ubi ? 0xD118D51 : 0x6EF08F1);
+    auto *txaa_entry = base + (plus ? 0xFA2F9A1 : ubi ? 0xD006811 : 0x6EB5890);
+    if (std::memcmp(sample_entry, samples, sizeof(samples)) ||
+        std::memcmp(submit_site, submit, sizeof(submit)) ||
+        std::memcmp(txaa_entry, plus ? plus_txaa : ubi ? ubi_txaa : txaa, sizeof(txaa))) return false;
     static safetyhook::InlineHook sample_hook, txaa_hook;
     auto off = +[](void *) -> unsigned { return 0; };
-    auto a = safetyhook::InlineHook::create(base + 0x6EAD880, off);
-    auto b = safetyhook::InlineHook::create(base + 0x6EB5890, off);
+    auto a = safetyhook::InlineHook::create(sample_entry, off);
+    auto b = safetyhook::InlineHook::create(txaa_entry, off);
     static safetyhook::MidHook submission;
-    auto hook = safetyhook::MidHook::create(base + 0x6EF0904, after_submit);
+    auto hook = safetyhook::MidHook::create(submit_site + 0x13, after_submit);
     if (!a || !b || !hook || !dlss_camera::install(engine, ratio())) return false;
     submission = std::move(*hook);
     sample_hook = std::move(*a);

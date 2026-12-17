@@ -17,7 +17,7 @@
 
 ## Installation & Config
 
-Place `WD2_TonkaPatch.asi`, `WD2_TonkaPatch.ini`, `nvngx_dlss.dll` and the `streamline` folder beside `WatchDogs2.exe`.
+Place `WD2_TonkaPatch.asi`, `WD2_TonkaPatch.ini`, `nvngx_dlss.dll` and the `streamline` folder beside the copy of `WatchDogs2.exe` that runs the game. Use `bin` for Steam and Ubisoft Connect, or `bin_plus` for Ubisoft+.
 
 Configure the INI before launching the game with Easy Anti-Cheat disabled.
 

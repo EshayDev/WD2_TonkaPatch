@@ -220,12 +220,12 @@ namespace {
         reveal(ctx.rdi, snapshot());
     }
 
-    auto install_hooks(bool gnomes) -> bool {
+    auto install_hooks(HMODULE engine, bool gnomes) -> bool {
         struct Site {
             DWORD         rva;
             unsigned char bytes[8];
         };
-        constexpr Site sites[] {
+        constexpr Site steam[] {
             {0x5E7F986, {0x48, 0x89, 0xD8, 0x48, 0x83, 0xC4, 0x20, 0x5B}},
             {0x5E86928, {0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8D, 0x05}},
             {0x5EC4650, {0x48, 0x89, 0xF9, 0xE8, 0x27, 0x14, 0x00, 0x00}},
@@ -237,6 +237,19 @@ namespace {
             {0x55F751D, {0x53, 0x48, 0x83, 0xEC, 0x20, 0x80, 0x79, 0x30}},
             {0x56327EF, {0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCB}},
         };
+        constexpr Site ubisoft[] {
+            {0x11744BF, {0x48, 0x8B, 0xC3, 0x48, 0x83, 0xC4, 0x20, 0x5B}},
+            {0x117B254, {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8D}},
+            {0x11B5A7F, {0x48, 0x8B, 0xCF, 0xE8, 0xCD, 0x13, 0x00, 0x00}},
+            {0x11A3374, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74}},
+            {0x2201068, {0x48, 0x8B, 0x41, 0x10, 0x45, 0x33, 0xC9, 0x48}},
+            {0x1193954, {0x40, 0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x20}},
+            {0x1039BB5, {0x48, 0x8B, 0xC6, 0x49, 0x8B, 0x73, 0x20, 0x49}},
+            {0x103C2E4, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74}},
+            {0xBDE174, {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x80, 0x79}},
+            {0xC17094, {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B}},
+        };
+        const auto &sites = win32::ubisoft(engine) ? ubisoft : steam;
         for (const auto &site : sites) {
             if (std::memcmp(reinterpret_cast<void *>(base + site.rva),
                             site.bytes,
@@ -244,20 +257,22 @@ namespace {
                 return false;
             }
         }
-        game               = {reinterpret_cast<decltype(game.load)>(base + 0x5EB15D6),
-                              reinterpret_cast<decltype(game.find)>(base + 0x6FEEB8B),
-                              reinterpret_cast<decltype(game.create_markers)>(base + 0x5E9FE4A),
-                              reinterpret_cast<decltype(game.release)>(base + 0x55F751D),
-                              reinterpret_cast<decltype(game.clear)>(base + 0x56327EF)};
-        settings_created   = safetyhook::create_mid(base + 0x5E7F986, add_settings);
-        settings_destroyed = safetyhook::create_mid(base + 0x5E86928, remove_settings);
+        const auto &[settings_ctor, settings_dtor, tick, load, find, create,
+                     pickups_ctor, pickups_dtor, release, clear] = sites;
+        game               = {reinterpret_cast<decltype(game.load)>(base + load.rva),
+                              reinterpret_cast<decltype(game.find)>(base + find.rva),
+                              reinterpret_cast<decltype(game.create_markers)>(base + create.rva),
+                              reinterpret_cast<decltype(game.release)>(base + release.rva),
+                              reinterpret_cast<decltype(game.clear)>(base + clear.rva)};
+        settings_created   = safetyhook::create_mid(base + settings_ctor.rva, add_settings);
+        settings_destroyed = safetyhook::create_mid(base + settings_dtor.rva, remove_settings);
         if (gnomes) {
-            pickups_created   = safetyhook::create_mid(base + 0x5D30E5A, add_pickups);
-            pickups_destroyed = safetyhook::create_mid(base + 0x5D340E9, remove_pickups);
+            pickups_created   = safetyhook::create_mid(base + pickups_ctor.rva, add_pickups);
+            pickups_destroyed = safetyhook::create_mid(base + pickups_dtor.rva, remove_pickups);
         }
         if (settings_created && settings_destroyed &&
             (!gnomes || (pickups_created && pickups_destroyed))) {
-            update = safetyhook::create_mid(base + 0x5EC4650, on_update);
+            update = safetyhook::create_mid(base + tick.rva, on_update);
         }
         if (!update) {
             settings_created.reset();
@@ -299,8 +314,8 @@ void hooks::install_collectibles(HMODULE engine, const Collectibles &config) noe
     }
     options = config;
     base    = reinterpret_cast<Address>(engine);
-    if (!win32::matches_build(engine, 0x59774D30, 0xC0B3000) ||
-        !install_hooks(options.enabled[std::to_underlying(Category::GnomeOutfit)])) {
+    if (!win32::supported_engine(engine) ||
+        !install_hooks(engine, options.enabled[std::to_underlying(Category::GnomeOutfit)])) {
         log::get()->warn("Could not install collectible map hooks. Skipping reveal.");
         return;
     }

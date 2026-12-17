@@ -238,40 +238,48 @@ namespace {
     }
 
     struct Site {
-        unsigned rva;
+        unsigned steam_rva;
+        unsigned ubi_rva;
+        unsigned plus_rva;
         unsigned char bytes[6];
         void (*callback)(Context &);
+        const unsigned char *ubi_bytes = nullptr;
     };
+    constexpr unsigned char ubi_create_jump[6] {0xff,0x50,0x50,0xe9,0x94,0x00};
     constexpr Site sites[] {
-        {0x6EF2A00, {0xff,0x50,0x50,0x89,0xc1,0x89}, [](Context &c) { c.rax = dispatch<10, create>(); }},
-        {0x6EFA309, {0xff,0x50,0x50,0xe9,0x98,0x00}, [](Context &c) { c.rax = dispatch<10, create>(); }},
-        {0x6EFA339, {0xff,0x50,0x50,0x48,0x8b,0x8c}, recreate},
-        {0x6EFA282, {0xff,0x50,0x60,0x44,0x39,0x74}, [](Context &c) { c.rax = dispatch<12, describe>(); }},
-        {0x6EFA192, {0x41,0xff,0x52,0x68,0x89,0xc1}, [](Context &c) { c.r10 = dispatch<13, resize>(); }},
-        {0x6F0DE24, {0xff,0x50,0x48,0x89,0xc1,0x89}, [](Context &c) { c.rax = dispatch<9, game_view>(); }},
-        {0x6EF83DD, {0xff,0x50,0x40,0x89,0xc1,0x89}, [](Context &c) { c.rax = dispatch<8, present>(); }},
+        {0x6EF2A00, 0xD125760, 0xFB7D520, {0xff,0x50,0x50,0x89,0xc1,0x89}, [](Context &c) { c.rax = dispatch<10, create>(); }},
+        {0x6EFA309, 0xD145997, 0xFBA2FE7, {0xff,0x50,0x50,0xe9,0x98,0x00}, [](Context &c) { c.rax = dispatch<10, create>(); }, ubi_create_jump},
+        {0x6EFA339, 0xD1459C5, 0xFBA3015, {0xff,0x50,0x50,0x48,0x8b,0x8c}, recreate},
+        {0x6EFA282, 0xD145910, 0xFBA2F60, {0xff,0x50,0x60,0x44,0x39,0x74}, [](Context &c) { c.rax = dispatch<12, describe>(); }},
+        {0x6EFA192, 0xD145542, 0xFBA2812, {0x41,0xff,0x52,0x68,0x89,0xc1}, [](Context &c) { c.r10 = dispatch<13, resize>(); }},
+        {0x6F0DE24, 0xD1AB2CD, 0xFC1252D, {0xff,0x50,0x48,0x89,0xc1,0x89}, [](Context &c) { c.rax = dispatch<9, game_view>(); }},
+        {0x6EF83DD, 0xD13E357, 0xFB9A3F7, {0xff,0x50,0x40,0x89,0xc1,0x89}, [](Context &c) { c.rax = dispatch<8, present>(); }},
     };
     using Hooks = std::array<MidHook, std::size(sites)>;
     Hooks installed;
 } // namespace
 
 void hooks::install_flip_model(HMODULE engine, bool enable_tearing) noexcept {
-    if (!win32::matches_build(engine, 0x59774D30, 0xC0B3000)) {
+    if (!win32::supported_engine(engine)) {
         log::get()->warn("Unsupported Disrupt build");
         return;
     }
     Hooks pending;
+    const bool ubi = win32::ubisoft(engine);
+    const bool plus = win32::plus(engine);
     for (size_t i = 0; i < pending.size(); ++i) {
         const auto &site = sites[i];
-        auto *address = reinterpret_cast<unsigned char *>(engine) + site.rva;
+        const auto rva = plus ? site.plus_rva : ubi ? site.ubi_rva : site.steam_rva;
+        const auto *bytes = ubi && site.ubi_bytes ? site.ubi_bytes : site.bytes;
+        auto *address = reinterpret_cast<unsigned char *>(engine) + rva;
         if (!win32::readable(address, sizeof(site.bytes)) ||
-            std::memcmp(address, site.bytes, sizeof(site.bytes))) {
-            log::get()->warn("Flip model signature mismatch at {:#x}", site.rva);
+            std::memcmp(address, bytes, sizeof(site.bytes))) {
+            log::get()->warn("Flip model signature mismatch at {:#x}", rva);
             return;
         }
         auto hook = MidHook::create(address, site.callback, MidHook::StartDisabled);
         if (!hook) {
-            log::get()->error("Cannot hook flip model at {:#x}", site.rva);
+            log::get()->error("Cannot hook flip model at {:#x}", rva);
             return;
         }
         pending[i] = std::move(*hook);

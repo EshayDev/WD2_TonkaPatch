@@ -18,6 +18,7 @@
 #include "hooks/dlss.hpp"
 #include "logger.hpp"
 #include "win32/dbdata.hpp"
+#include "win32/image.hpp"
 #include "dlc/merge.hpp"
 #include "dlc/profile.hpp"
 
@@ -88,7 +89,10 @@ namespace {
     }
 
     void install(HMODULE engine) noexcept {
-        log::get()->info("Disrupt_64.dll at {}", static_cast<void *>(engine));
+        const char *build = !win32::supported_engine(engine) ? "unknown" :
+                            win32::plus(engine) ? "Ubisoft+" :
+                            win32::ubisoft(engine) ? "Ubisoft Connect" : "Steam";
+        log::get()->info("Disrupt_64.dll at {} ({})", static_cast<void *>(engine), build);
         if (unlock_dlc) {
             auto logger = log::get("dlc");
             try {
@@ -109,6 +113,7 @@ namespace {
             }
         }
         if (cpu_limit.max_cores) {
+            hooks::install_upnp_affinity(engine);
             if (!cpu_limit.delay_seconds) {
                 hooks::apply_cpu_limit(cpu_limit.max_cores);
             } else if (HANDLE thread = CreateThread(nullptr, 0, delayed_cpu_limit, nullptr, 0, nullptr)) {

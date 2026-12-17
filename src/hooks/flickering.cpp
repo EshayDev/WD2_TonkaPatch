@@ -103,12 +103,13 @@ namespace {
 void hooks::install_device_hooks(HMODULE engine, bool sky_enabled, bool dlss_enabled) noexcept {
     fix_sky = sky_enabled;
     use_dlss = dlss_enabled;
-    // 189.2 imports only D3D11CreateDevice. Keep other modules' imports intact.
-    if (!win32::matches_build(engine, 0x59774D30, 0xC0B3000)) {
+    // Redirect only Disrupt's D3D11CreateDevice import.
+    if (!win32::supported_engine(engine)) {
         log::get()->warn("Unsupported Disrupt build");
         return;
     }
-    auto **slot = reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(engine) + 0x8443B10);
+    const auto rva = win32::ubisoft(engine) ? 0x34FBA30 : 0x8443B10;
+    auto **slot = reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(engine) + rva);
     const auto d3d = GetModuleHandleW(L"d3d11.dll");
     const auto target = d3d ? GetProcAddress(d3d, "D3D11CreateDevice") : nullptr;
     if (!target || !win32::readable(slot, sizeof(void *)) ||
