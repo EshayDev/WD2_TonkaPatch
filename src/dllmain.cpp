@@ -1,5 +1,6 @@
 #include <cstring>
 #include <cwchar>
+#include <stdexcept>
 
 #include <Windows.h>
 #include <TlHelp32.h>
@@ -16,9 +17,14 @@
 #include "hooks/collectibles.hpp"
 #include "hooks/dlss.hpp"
 #include "logger.hpp"
+#include "win32/dbdata.hpp"
+#include "dlc/merge.hpp"
+#include "dlc/profile.hpp"
 
 namespace {
     bool local_build {};
+    bool unlock_dlc {};
+    wchar_t save_path[32768] {};
     bool skip_intro {};
     bool background_play {};
     hooks::CpuLimit cpu_limit {};
@@ -83,6 +89,25 @@ namespace {
 
     void install(HMODULE engine) noexcept {
         log::get()->info("Disrupt_64.dll at {}", static_cast<void *>(engine));
+        if (unlock_dlc) {
+            auto logger = log::get("dlc");
+            try {
+                wchar_t exe[32768] {};
+                const auto length = GetModuleFileNameW(nullptr, exe, _countof(exe));
+                if (!length || length >= _countof(exe)) throw std::runtime_error("Cannot locate game");
+                const auto save = dlc::find_profile(std::filesystem::path(exe).parent_path(),
+                                                    dlc::connect_saves(), save_path);
+                logger->info("Checking {} profile in {}", save_path[0] ? "configured" :
+                             save.parent_path().parent_path().filename() == L"saves" ? "local" : "Ubisoft Connect",
+                             save.parent_path().filename().string());
+                if (dlc::update(save))
+                    logger->info("Merged DLC entries into 1.save. Backup saved alongside the profile.");
+                else
+                    logger->info("DLC entries already present. Profile unchanged.");
+            } catch (const std::exception &e) {
+                logger->warn("DLC unlock skipped: {}", e.what());
+            }
+        }
         if (cpu_limit.max_cores) {
             if (!cpu_limit.delay_seconds) {
                 hooks::apply_cpu_limit(cpu_limit.max_cores);
@@ -191,9 +216,8 @@ namespace {
             return;
         }
         // Resolve against WatchDogs2.exe, not the ASI directory or current directory.
-        wcscpy_s(name + 1, _countof(L"WatchDogs2.exe"), L"doges.dll");
-        const DWORD attributes = GetFileAttributesW(path);
-        local_build = attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+        wcscpy_s(name + 1, _countof(L"WatchDogs2.exe"), L"dbdata.dll");
+        local_build = win32::unsigned_dbdata(path);
 
         const auto size = GetModuleFileNameW(self, path, _countof(path));
         if (size < 4 || size >= _countof(path)) {
@@ -201,6 +225,10 @@ namespace {
         }
         wcscpy_s(path + size - 4, 5, L".ini");
         skip_intro = enabled(path, L"Intro Skip");
+        unlock_dlc = enabled(path, L"Unlock DLC", L"Enabled", L"false");
+        if (unlock_dlc && GetPrivateProfileStringW(L"Unlock DLC", L"SavePath", L"", save_path,
+                                                   _countof(save_path), path) == _countof(save_path) - 1)
+            unlock_dlc = false;
         const bool limit_cpu = enabled(path, L"CPU Core Limit", L"Enabled", L"false");
         if (limit_cpu) cpu_limit = hooks::read_cpu_limit(path);
         background_play = enabled(path, L"Disable Pause on Focus Loss");
@@ -241,12 +269,12 @@ namespace {
             log::get()->info("Anisotropic Filtering: {}", force_af);
             log::get()->info("Flip Model: {}, AllowTearing: {}", flip_model, allow_tearing);
             if (local_build) {
-                log::get()->info("doges.dll in game directory: skipping plugin EAC check");
+                log::get()->info("Unsigned dbdata.dll in game directory: skipping plugin EAC check");
             }
         }
         if (!allow_patches() || (!skip_intro && !fix_flickering && !force_af && !flip_model &&
                                  !collectibles.any() && !dlss_enabled && !fix_movement && !background_play &&
-                                 trigger_strength == 0 && !cpu_limit.max_cores)) {
+                                 trigger_strength == 0 && !cpu_limit.max_cores && !unlock_dlc)) {
             return;
         }
         if (auto engine = GetModuleHandleW(L"Disrupt_64.dll")) {

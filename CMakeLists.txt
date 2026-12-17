@@ -25,6 +25,7 @@ include(cmake/deps/streamline.cmake)
 set(PLUGIN_NAME "${PROJECT_NAME}")
 configure_file(src/resources/version.rc.in generated/version.rc @ONLY)
 add_library(${PROJECT_NAME} SHARED src/dllmain.cpp src/logger.cpp src/hooks/intro_skip.cpp
+    src/dlc/merge.cpp
     src/hooks/flickering.cpp
     src/hooks/background_play.cpp
     src/hooks/cpu_limit.cpp
@@ -75,6 +76,11 @@ endif()
 if(WD2_ENGINE)
     enable_testing()
     add_executable(af-check tools/af-check.cpp)
+    add_executable(dlc-check tools/dlc-check.cpp src/dlc/merge.cpp)
+    target_include_directories(dlc-check PRIVATE src)
+    target_compile_definitions(dlc-check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    set_target_properties(dlc-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
+    add_test(NAME dlc-merge COMMAND dlc-check)
     add_executable(movement-check tools/movement-check.cpp)
     target_include_directories(movement-check PRIVATE src)
     set_target_properties(movement-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
@@ -88,25 +94,32 @@ if(WD2_ENGINE)
     set_target_properties(af-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
     add_test(NAME af-policy COMMAND af-check)
     add_executable(startup-check tools/startup-check.cpp)
+    add_executable(dbdata-check tools/dbdata-check.cpp)
+    target_include_directories(dbdata-check PRIVATE src)
+    set_target_properties(dbdata-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
+    add_test(NAME dbdata-signature COMMAND dbdata-check
+        "$<TARGET_FILE:${PROJECT_NAME}>" "${DLSS_RUNTIME_DLL}")
     set_target_properties(startup-check PROPERTIES OUTPUT_NAME WatchDogs2
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
-    # The unmarked launcher must refuse protected sessions. Test the patches
+    # The launcher without dbdata must refuse protected sessions. Test the patches
     # separately in a mock local bin, independent of background game services.
     foreach(mode IN ITEMS protected protected-late)
         add_test(NAME intro-${mode} COMMAND startup-check
             "$<TARGET_FILE:${PROJECT_NAME}>" "${WD2_ENGINE}" ${mode})
     endforeach()
     set(local_bin "$<TARGET_FILE_DIR:startup-check>/local-bin")
-    add_custom_command(TARGET startup-check POST_BUILD
+    add_custom_target(startup-fixtures ALL
         COMMAND ${CMAKE_COMMAND} -E make_directory "${local_bin}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:startup-check>" "${local_bin}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DLSS_RUNTIME_DLL}" "${local_bin}/nvngx_dlss.dll"
-        COMMAND ${CMAKE_COMMAND} -E touch "${local_bin}/doges.dll" VERBATIM)
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${PROJECT_NAME}>" "${local_bin}/dbdata.dll"
+        DEPENDS startup-check ${PROJECT_NAME} VERBATIM)
     foreach(mode IN ITEMS early loaded disabled mismatch silent local)
         add_test(NAME intro-${mode} COMMAND "${local_bin}/WatchDogs2.exe"
             "$<TARGET_FILE:${PROJECT_NAME}>" "${WD2_ENGINE}" ${mode})
     endforeach()
     foreach(mode IN ITEMS movement-only movement-mismatch
+                          dlc-only
                           background-only background-mismatch
                           cpu-only cpu-delay cpu-invalid cpu-sparse cpu-small
                           triggers-only triggers-mismatch triggers-zero

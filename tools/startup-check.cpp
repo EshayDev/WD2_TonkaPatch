@@ -32,6 +32,7 @@ int wmain(int argc, wchar_t **argv) {
         if (subset) original = subset;
     }
     const bool silent = mode == L"silent";
+    const bool dlc = mode == L"dlc-only";
     const bool af = mode == L"af-only" || mode == L"af-mismatch";
     const bool fg = mode == L"fg" || mode == L"fg-mismatch" || mode == L"fg-no-flip" || mode == L"fg-no-dlss";
     const bool flip = mode == L"flip-only" || mode == L"flip-mismatch" || (fg && mode != L"fg-no-flip");
@@ -39,7 +40,7 @@ int wmain(int argc, wchar_t **argv) {
     const bool dlss = mode == L"dlss-only" || mode == L"dlss-mismatch" || (fg && mode != L"fg-no-dlss");
     const bool protected_session = mode == L"protected" || mode == L"protected-late" || local;
     if (mode != L"early" && mode != L"loaded" && mode != L"disabled" && mode != L"mismatch" &&
-        !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !background && !triggers && !cpu) {
+        !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !background && !triggers && !cpu && !dlc) {
         return 2;
     }
     const auto dir = fs::absolute(argv[0]).parent_path() / mode;
@@ -50,7 +51,8 @@ int wmain(int argc, wchar_t **argv) {
     std::ofstream(log_path) << "previous session";
     std::ofstream(dir / L"WD2_TonkaPatch.ini")
         << "[Logging]\nEnabled=" << (silent ? "false" : "true")
-        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || background || movement || af || flip || reveal || dlss || triggers || cpu ? "false" : "true")
+        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || background || movement || af || flip || reveal || dlss || triggers || cpu || dlc ? "false" : "true")
+        << (dlc || (protected_session && !local) ? "\n[Unlock DLC]\nEnabled=true\nSavePath=invalid-test-path" : "")
         << (cpu || (protected_session && !local) ? "\n[CPU Core Limit]\nEnabled=true" : "")
         << (mode == L"cpu-delay" ? "\nMaxCores=2\nDelaySeconds=1" : "")
         << (mode == L"cpu-sparse" || (protected_session && !local) ? "\nMaxCores=2" : "")
@@ -73,7 +75,7 @@ int wmain(int argc, wchar_t **argv) {
         << (af ? "true" : "false") << '\n';
     if (protected_session) {
         // The file beside the ASI should not count; only the isolated test host's bin does.
-        std::ofstream(dir / L"doges.dll").close();
+        fs::copy_file(plugin, dir / L"dbdata.dll", fs::copy_options::overwrite_existing);
     }
 
     const bool early = mode == L"early" || mode == L"protected-late";
@@ -200,6 +202,8 @@ int wmain(int argc, wchar_t **argv) {
     }
     std::ifstream log_file(log_path);
     const std::string lines(std::istreambuf_iterator<char>(log_file), {});
+    if (lines.contains("[dlc]") != dlc) return 33;
+    if (dlc && !lines.contains("SavePath must be")) return 34;
     if (protected_session && !local && !lines.contains("Skipping all patches")) {
         return 13;
     }

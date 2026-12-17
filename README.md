@@ -12,6 +12,7 @@
 - Enable flip-model borderless presentation for VRR and uncapped framerates.
 - Add NVIDIA DLSS support for upscaling or DLAA for native-resolution anti-aliasing.
 - Enable NVIDIA DLSS Frame Generation on supported RTX GPUs.
+- Restore unavailable bonus content such as Twitch and ULC rewards.
 - Reveal selected collectible categories on the map.
 
 ## Installation & Config

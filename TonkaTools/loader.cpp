@@ -9,6 +9,7 @@
 
 #include "archive.hpp"
 #include "logger.hpp"
+#include "win32/dbdata.hpp"
 
 namespace {
     using namespace tt;
@@ -114,7 +115,7 @@ namespace {
             return;
         bin         = Path(path).parent_path();
         data        = bin.parent_path() / "data_win64";
-        local_build = fs::is_regular_file(bin / "doges.dll");
+        local_build = win32::unsigned_dbdata((bin / "dbdata.dll").c_str());
         auto               iniPath = bin / "WD2_TonkaTools.ini";
         mINI::INIStructure ini;
         if (!mINI::INIFile(iniPath.string()).read(ini))
@@ -122,6 +123,7 @@ namespace {
         if (flag(ini, "Logging", "Enabled"))
             log::init((bin / "WD2_TonkaTools.log").c_str());
         note("WD2_TonkaTools loaded");
+        if (local_build) note("Unsigned dbdata.dll in game directory: skipping plugin EAC check");
         if (!allow_patches())
             return;
         auto mutex = CreateMutexW(nullptr, FALSE, L"Local\\WD2_TonkaTools_cache_v1");
