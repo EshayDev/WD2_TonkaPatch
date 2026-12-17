@@ -75,6 +75,33 @@ namespace tt {
         return h;
     }
 
+    // A variant group owns a disjoint set of assets. Its filename encodes
+    // the switches in manifest order, so a shared asset is never overlaid
+    // twice by different switches. All zeroes means no override.
+    inline Table variants(const Path &folder, const packs::Pack &pack,
+                          const mINI::INIStructure &manifest, const mINI::INIStructure &ini) {
+        Table result;
+        const auto defaults = manifest.get("Settings");
+        const auto settings = ini.get(pack.title);
+        const auto groups = manifest.get("Variants");
+        for (const auto &[group, keys] : groups) {
+            if (group.empty() || group.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
+                throw std::runtime_error("Invalid variant group: " + group);
+            std::istringstream input(keys);
+            std::string bits, key;
+            while (std::getline(input, key, ',')) {
+                key = packs::trim(key);
+                if (!defaults.has(key) || bits.size() >= 32)
+                    throw std::runtime_error("Invalid variant setting: " + key);
+                const auto value = settings.has(key) ? settings.get(key) : defaults.get(key);
+                bits += hooks::default_parser<bool>{}(value) ? '1' : '0';
+            }
+            if (bits.contains('1'))
+                archive(folder / "variants" / (group + "-" + bits + ".fat"), pack.id, result);
+        }
+        return result;
+    }
+
     inline Table pack(const Path &root, const std::string &id) {
         Table table;
         auto  folder = root / id;
@@ -155,7 +182,13 @@ namespace tt {
             try {
                 if (!p.asis.empty() || !p.provider.empty())
                     throw std::runtime_error("Native pack not supported");
-                items = pack(root, p.id);
+                mINI::INIStructure manifest;
+                const auto meta = root / p.id / "pack.ini";
+                if (fs::is_regular_file(meta) && mINI::INIFile(meta.string()).read(manifest) &&
+                    manifest.has("Variants"))
+                    items = variants(root / p.id, p, manifest, ini);
+                else
+                    items = pack(root, p.id);
             } catch (const std::exception &e) {
                 log("Skipped " + p.id + ": " + e.what());
                 continue;

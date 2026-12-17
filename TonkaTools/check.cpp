@@ -76,6 +76,19 @@ int main() {
         std::ofstream(config) << "[Loader]\nAutoLoad=false\n[Loose]\nEnabled=false\n";
         if (!run().empty())
             return 10;
+        fs::create_directories(root / "Pair/variants");
+        std::ofstream(root / "Pair/pack.ini")
+            << "[Variants]\nmenu=News,App\n[Settings]\nNews=true\nApp=false\n";
+        make(root / "Pair/variants/menu-10", 0, hash("foo"), "news");
+        make(root / "Pair/variants/menu-11", 0, hash("foo"), "both");
+        std::ofstream(config) << "[Pair]\nEnabled=true\n[Loose]\nEnabled=false\n";
+        if (run() != "stocknews" || run() != "stocknews" || !hit) return 11;
+        std::ofstream(config) << "[Pair]\nEnabled=true\nApp=true\n[Loose]\nEnabled=false\n";
+        if (run() != "stockboth" || hit) return 12;
+        std::ofstream(config) << "[Pair]\nEnabled=true\nNews=false\n[Loose]\nEnabled=false\n";
+        if (!run().empty()) return 13;
+        std::ofstream(config) << "[Pair]\nEnabled=true\nNews=false\nApp=true\n[Loose]\nEnabled=false\n";
+        if (!run().empty() || !messages.contains("Skipped Pair")) return 14;
         fs::remove_all(game);
         return 0;
     } catch (const std::exception &e) {

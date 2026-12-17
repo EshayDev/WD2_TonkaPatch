@@ -20,6 +20,21 @@ Enabled=true
 Before=City Textures
 ```
 
+## Optional features
+
+Packs can expose switches in their own section of `WD2_TonkaTools.ini`. Restart the game after changing them.
+
+For example, a folder pack with the following `pack.ini` loads `variants/menu-10.fat` and its matching DAT by default. Each digit follows the listed setting order. Supply a pair for each nonzero combination. All switches off leaves the original assets alone. Variant groups replace the normal pack archive and must not share assets.
+
+```ini
+[Variants]
+menu=HideNews,HideTutorials
+
+[Settings]
+HideNews=true
+HideTutorials=false
+```
+
 ## Building
 
 From the TonkaTools directory:
