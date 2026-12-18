@@ -37,7 +37,7 @@ cmake --build --preset windows-x64-release
 - [RoseTheFlower](https://github.com/RoseTheFlower) for [WD2UltrawideRose](https://github.com/RoseTheFlower/UltrawideIndex).
 - [xStealthLiquid](https://github.com/xStealthLiquid) for [High FPS Movement Fix](https://github.com/xStealthLiquid/watchdogs2-highfps-movement-fix).
 - [Lolle2000la](https://github.com/Lolle2000la) for [High FPS Physics & Movement Fix](https://github.com/Lolle2000la/watchdogs2-highfps-movement-fix).
-- [miru](https://discord.com/users/262441995153178625) for [Native Flickering Fix](https://discord.com/channels/345656208411328514/345660025290620929/1573466815953113160).
+- [みる97](https://github.com/mlleemiles) for [Native Flickering Fix](https://discord.com/channels/345656208411328514/345660025290620929/1573466815953113160).
 - [0xOFF](https://www.nexusmods.com/profile/0xOFF) for [Collectibles Reveal](https://www.nexusmods.com/watchdogs2/mods/393).
 - [NVIDIA](https://github.com/NVIDIA) for the [DLSS SDK](https://github.com/NVIDIA/DLSS) and [Streamline](https://github.com/NVIDIA-RTX/Streamline).
 - [ThirteenAG](https://github.com/ThirteenAG) for [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) and [Hooking.Patterns](https://github.com/ThirteenAG/Hooking.Patterns).
