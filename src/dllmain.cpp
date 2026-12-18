@@ -33,6 +33,7 @@ namespace {
     hooks::CpuLimit cpu_limit {};
     float trigger_strength {};
     bool fix_movement {};
+    bool fix_hacking {};
     bool ultrawide {};
     bool fix_flickering {};
     bool force_af {};
@@ -253,6 +254,7 @@ namespace {
         if (background_play) hooks::install_background_play(engine);
         if (trigger_strength > 0) hooks::install_impulse_triggers(engine, trigger_strength);
         if (fix_movement) hooks::install_movement(engine);
+        if (fix_hacking) hooks::install_hacking_movement(engine);
         if (ultrawide) hooks::install_ultrawide(engine);
         if (proxy_present::enabled && (!dlss_enabled || !flip_model)) {
             log::get()->warn("Frame Generation requires Flip Model and a working DLSS or DLAA mode");
@@ -354,6 +356,7 @@ namespace {
             trigger_strength = hooks::parse_trigger_strength(value);
         }
         fix_movement = enabled(path, L"High FPS Movement Fix");
+        fix_hacking = enabled(path, L"Hacking Movement Fix");
         ultrawide = enabled(path, L"Ultrawide Cutscenes");
         fix_flickering = enabled(path, L"Flickering Fix");
         force_af = enabled(path, L"Anisotropic Filtering");

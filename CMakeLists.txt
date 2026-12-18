@@ -31,6 +31,7 @@ add_library(${PROJECT_NAME} SHARED src/dllmain.cpp src/logger.cpp src/hooks/intr
     src/hooks/cpu_limit.cpp
     src/hooks/impulse_triggers.cpp
     src/hooks/movement.cpp
+    src/hooks/hacking.cpp
     src/hooks/ultrawide.cpp
     src/hooks/anisotropic_filtering.cpp
     src/hooks/flip_model.cpp
@@ -115,6 +116,7 @@ if(WD2_ENGINE)
             "$<TARGET_FILE:${PROJECT_NAME}>" "${WD2_ENGINE}" ${mode})
     endforeach()
     foreach(mode IN ITEMS movement-only movement-mismatch
+                          hacking-only hacking-mismatch
                           ultrawide-only ultrawide-mismatch
                           dlc-only
                           background-only background-mismatch

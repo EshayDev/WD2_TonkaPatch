@@ -6,6 +6,7 @@
 - Keep the game running when it loses focus.
 - Limit CPU affinity to prevent crashes on processors with more than 16 threads.
 - Fix sideways sliding when strafing above 60 FPS.
+- Prevent sudden stops when hacking while running forward with a controller.
 - Restore impulse trigger rumble on Xbox controllers.
 - Remove pillarboxing from in-engine cutscenes on ultrawide displays.
 - Fix flickering lighting and shadows on modern GPUs.

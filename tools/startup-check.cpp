@@ -21,6 +21,7 @@ int wmain(int argc, wchar_t **argv) {
     const std::wstring_view mode = argv[3];
     const bool early_defaults = mode == L"early" || mode.starts_with(L"protected");
     const bool movement = mode.starts_with(L"movement-");
+    const bool hacking = mode == L"hacking-only" || mode == L"hacking-mismatch";
     const bool wide = mode.starts_with(L"ultrawide-");
     const bool background = mode.starts_with(L"background-");
     const bool triggers = mode.starts_with(L"triggers-");
@@ -41,7 +42,7 @@ int wmain(int argc, wchar_t **argv) {
     const bool dlss = mode == L"dlss-only" || mode == L"dlss-mismatch" || (fg && mode != L"fg-no-dlss");
     const bool protected_session = mode == L"protected" || mode == L"protected-late";
     if (mode != L"early" && mode != L"loaded" && mode != L"disabled" && mode != L"mismatch" &&
-        !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !wide && !background && !triggers && !cpu && !dlc) {
+        !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !hacking && !wide && !background && !triggers && !cpu && !dlc) {
         return 2;
     }
     const auto dir = fs::absolute(argv[0]).parent_path() / (argc == 5 ? L"launcher-present" : mode);
@@ -52,7 +53,7 @@ int wmain(int argc, wchar_t **argv) {
     std::ofstream(log_path) << "previous session";
     std::ofstream(dir / L"WD2_TonkaPatch.ini")
         << "[Logging]\nEnabled=" << (silent ? "false" : "true")
-        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || background || movement || wide || af || flip || reveal || dlss || triggers || cpu || dlc ? "false" : "true")
+        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || background || movement || hacking || wide || af || flip || reveal || dlss || triggers || cpu || dlc ? "false" : "true")
         << (early_defaults ? "" : "\n[Ultrawide Cutscenes]\nEnabled=")
         << (early_defaults ? "" : wide ? "true" : "false")
         << (dlc || protected_session ? "\n[Unlock DLC]\nEnabled=true\nSavePath=invalid-test-path" : "")
@@ -69,6 +70,8 @@ int wmain(int argc, wchar_t **argv) {
         << (early_defaults ? "" : movement ? "true" : "false")
         << (movement ? "\n[High FPS Vehicle Fix]\nEnabled=true" : "") // Legacy INIs must not throttle animation.
         << (movement ? "\n[High FPS Ragdoll Fix]\nEnabled=true" : "")
+        << (early_defaults ? "" : "\n[Hacking Movement Fix]\nEnabled=")
+        << (early_defaults ? "" : hacking ? "true" : "false")
         << "\n[DLSS]\nMode=" << (dlss ? "Quality" : "Off")
         << (fg ? "\n[Frame Generation]\nEnabled=true" : "")
         << "\n[Collectibles Reveal]\nMoneyBags=" << (mode == L"collectibles-only" ? "true" : "false")
@@ -99,6 +102,9 @@ int wmain(int argc, wchar_t **argv) {
     const int count = ubi ? 2 : 3;
     const auto focus = plus ? 0x8985615 : ubi ? 0x7B50DD5 : 0x54AC145;
     const auto strafe = ubi ? 0x41B0CD : 0x4DCFAE8;
+    const auto hacking_sites = ubi
+        ? std::array{plus ? 0xD90938C : 0xB0AE14C, 0xF626CA, 0xF78617, 0x3C0944, 0xF66A0F, 0x41FC8A, 0xF59583}
+        : std::array{0x68D98EC, 0x5C4CC6B, 0x5C635FA, 0x4D726C2, 0x5C51157, 0x4DD4891, 0x5C43459};
     const auto aspect = plus ? 0xF0C2F61 : ubi ? 0xC7D7521 : 0x6DE7F71;
     const auto crop = plus ? 0xEDD2B84 : ubi ? 0xC1F95C4 : 0x6D297E0;
     const auto lens = ubi ? 0x18CB4B5 : 0x6638713;
@@ -148,6 +154,7 @@ int wmain(int argc, wchar_t **argv) {
         }
         if (dlss) test = base + history;
         if (movement) test = base + strafe + 1;
+        if (hacking) test = base + hacking_sites.back() + 2;
         if (wide) test = base + lens + 7;
         if (background) test = base + focus - 2;
         if (triggers) test = base + stop + 7;
@@ -204,6 +211,8 @@ int wmain(int argc, wchar_t **argv) {
     if (base[plus ? 0xD9026C5 : ubi ? 0xB0A7AF5 : 0x68D82CE] != vibration_call || base[stop] != vibration_call) return 26;
     if (base[focus] != 0x74 || base[focus+1] != (keep_running ? (ubi ? 0x7B : 0x7C) : 0x09)) return 25;
     if ((base[strafe] == 0xE9) != (defaults || (movement && !mismatch))) return 24;
+    for (auto site : hacking_sites)
+        if ((base[site] == 0xE9) != (defaults || (hacking && !mismatch))) return 44;
     for (auto site : {aspect, crop, lens})
         if ((base[site] == 0xE9) != (defaults || (wide && !mismatch))) return 43;
     // These are on-foot motion states, not vehicle controllers. In particular,
