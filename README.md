@@ -7,6 +7,7 @@
 - Limit CPU affinity to prevent crashes on processors with more than 16 threads.
 - Fix sideways sliding when strafing above 60 FPS.
 - Restore impulse trigger rumble on Xbox controllers.
+- Remove pillarboxing from in-engine cutscenes on ultrawide displays.
 - Fix flickering lighting and shadows on modern GPUs.
 - Apply 16x anisotropic filtering to material textures at every texture quality setting.
 - Enable flip-model borderless presentation for VRR and uncapped framerates.
@@ -33,6 +34,7 @@ cmake --build --preset windows-x64-release
 ## Acknowledgements
 - [PlayDay](https://github.com/playday3008) for [PatchFix](https://github.com/playday3008/PatchFix).
 - [Deepo](https://github.com/Deepo) for [WD2SkyFix](https://github.com/Deepo/WD2SkyFix).
+- [RoseTheFlower](https://github.com/RoseTheFlower) for [WD2UltrawideRose](https://github.com/RoseTheFlower/UltrawideIndex).
 - [xStealthLiquid](https://github.com/xStealthLiquid) for [High FPS Movement Fix](https://github.com/xStealthLiquid/watchdogs2-highfps-movement-fix).
 - [Lolle2000la](https://github.com/Lolle2000la) for [High FPS Physics & Movement Fix](https://github.com/Lolle2000la/watchdogs2-highfps-movement-fix).
 - [miru](https://discord.com/users/262441995153178625) for [Native Flickering Fix](https://discord.com/channels/345656208411328514/345660025290620929/1573466815953113160).
