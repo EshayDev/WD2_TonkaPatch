@@ -1,9 +1,12 @@
 #include <cstring>
+#include <atomic>
+#include <mutex>
 #include <cwchar>
 #include <stdexcept>
 
 #include <Windows.h>
 #include <TlHelp32.h>
+#include <shellapi.h>
 
 #include "hooks/anisotropic_filtering.hpp"
 #include "hooks/background_play.hpp"
@@ -17,13 +20,11 @@
 #include "hooks/collectibles.hpp"
 #include "hooks/dlss.hpp"
 #include "logger.hpp"
-#include "win32/dbdata.hpp"
 #include "win32/image.hpp"
 #include "dlc/merge.hpp"
 #include "dlc/profile.hpp"
 
 namespace {
-    bool local_build {};
     bool unlock_dlc {};
     wchar_t save_path[32768] {};
     bool skip_intro {};
@@ -49,9 +50,6 @@ namespace {
 
     // Apply the same startup policy at attach and at delayed engine resolution.
     auto allow_patches() noexcept -> bool {
-        if (local_build) {
-            return true;
-        }
         if (GetModuleHandleW(L"EasyAntiCheat_x64.dll")) {
             log::get()->warn("Easy Anti-Cheat loaded. Skipping all patches.");
             return false;
@@ -88,28 +86,153 @@ namespace {
         return 0;
     }
 
-    void install(HMODULE engine) noexcept {
-        const char *build = !win32::supported_engine(engine) ? "unknown" :
-                            win32::plus(engine) ? "Ubisoft+" :
-                            win32::ubisoft(engine) ? "Ubisoft Connect" : "Steam";
-        log::get()->info("Disrupt_64.dll at {} ({})", static_cast<void *>(engine), build);
-        if (unlock_dlc) {
+    template<class Fn>
+    auto replace_import(Fn *slot, Fn expected, Fn replacement) noexcept -> bool {
+        DWORD old {};
+        if (!VirtualProtect(slot, sizeof(Fn), PAGE_READWRITE, &old)) return false;
+        auto *previous = InterlockedCompareExchangePointer(reinterpret_cast<void *volatile *>(slot),
+            reinterpret_cast<void *>(replacement), reinterpret_cast<void *>(expected));
+        DWORD ignored {};
+        if (!VirtualProtect(slot, sizeof(Fn), old, &ignored))
+            log::get()->warn("Could not restore import table protection");
+        return previous == reinterpret_cast<void *>(expected);
+    }
+
+    // RunGameEx parses GetCommandLineW itself, not the launcher's WinMain arguments.
+    // Leave the process command line and other plugins' imports alone.
+    wchar_t engine_args[32768] {};
+    LPWSTR WINAPI engine_command_line() { return engine_args; }
+
+    void ensure_launcher_argument(HMODULE engine) noexcept {
+        const auto line = GetCommandLineW();
+        int count {};
+        auto args = CommandLineToArgvW(line, &count);
+        if (!args) return;
+        bool present = false;
+        for (int i = 1; i < count; ++i)
+            if (!_wcsicmp(args[i], L"-eac_launcher")) present = true;
+        LocalFree(args);
+        if (present) {
+            log::get()->info("-eac_launcher already supplied");
+            return;
+        }
+        constexpr wchar_t suffix[] = L" -eac_launcher";
+        if (std::wcslen(line) + std::size(suffix) > std::size(engine_args)) {
+            log::get()->warn("Command line too long to append -eac_launcher");
+            return;
+        }
+        wcscpy_s(engine_args, line);
+        wcscat_s(engine_args, suffix);
+        auto *base = reinterpret_cast<unsigned char *>(engine);
+        auto *dos = reinterpret_cast<IMAGE_DOS_HEADER *>(base);
+        auto *nt = reinterpret_cast<IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
+        const auto &imports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        auto *entry = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR *>(base + imports.VirtualAddress);
+        for (; imports.VirtualAddress && entry->Name; ++entry) {
+            auto *slot = reinterpret_cast<decltype(&GetCommandLineW) *>(base + entry->FirstThunk);
+            for (; *slot; ++slot) {
+                if (*slot == GetCommandLineW && replace_import(slot, GetCommandLineW, engine_command_line)) {
+                    log::get()->info("Added -eac_launcher to the engine command line");
+                    return;
+                }
+            }
+        }
+        log::get()->warn("Could not locate the engine command line import");
+    }
+
+    using Start = int (*)(unsigned, unsigned);
+    using ListSaves = int (*)(void *, void *);
+    using OpenSave = int (*)(unsigned, unsigned, void *, void *);
+    using Account = const char *(*)();
+    Start start_client {};
+    ListSaves list_saves {};
+    OpenSave open_save {};
+    Account current_account {};
+    std::atomic_uint app_id {};
+    std::once_flag checked_profile;
+    std::filesystem::path game_bin;
+
+    void check_profile() noexcept {
+        std::call_once(checked_profile, [] {
             auto logger = log::get("dlc");
             try {
-                wchar_t exe[32768] {};
-                const auto length = GetModuleFileNameW(nullptr, exe, _countof(exe));
-                if (!length || length >= _countof(exe)) throw std::runtime_error("Cannot locate game");
-                const auto save = dlc::find_profile(std::filesystem::path(exe).parent_path(),
-                                                    dlc::connect_saves(), save_path);
-                logger->info("Checking {} profile in {}", save_path[0] ? "configured" :
-                             save.parent_path().parent_path().filename() == L"saves" ? "local" : "Ubisoft Connect",
-                             save.parent_path().filename().string());
-                if (dlc::update(save))
+                auto profile = dlc::find_profile(game_bin, current_account ? dlc::connect_saves() : std::filesystem::path{},
+                                                 save_path, app_id.load(),
+                                                 current_account ? current_account() : nullptr);
+                logger->info("Checking {} profile", profile.source);
+                if (dlc::update(profile.file))
                     logger->info("Merged DLC entries into 1.save. Backup saved alongside the profile.");
                 else
                     logger->info("DLC entries already present. Profile unchanged.");
             } catch (const std::exception &e) {
                 logger->warn("DLC unlock skipped: {}", e.what());
+            }
+        });
+    }
+
+    int start_game(unsigned app, unsigned flags) {
+        // Use the actual product selected by this executable, not a storefront guess.
+        app_id.store(app);
+        if (!current_account) check_profile();
+        return start_client(app, flags);
+    }
+
+    int list_profiles(void *out, void *request) {
+        check_profile();
+        return list_saves(out, request);
+    }
+
+    int open_profile(unsigned id, unsigned mode, void *out, void *request) {
+        check_profile();
+        return open_save(id, mode, out, request);
+    }
+
+    void install_profile(HMODULE engine) {
+        namespace fs = std::filesystem;
+        wchar_t exe[32768] {};
+        const auto length = GetModuleFileNameW(nullptr, exe, _countof(exe));
+        if (!length || length >= _countof(exe)) throw std::runtime_error("Cannot locate game");
+        game_bin = fs::path(exe).parent_path();
+        if (save_path[0] || fs::exists(game_bin / L"CPY.ini")) {
+            check_profile();
+            return;
+        }
+        const auto client = GetModuleHandleW(L"uplay_r1_loader64.dll");
+        if (!client || !win32::supported_engine(engine)) throw std::runtime_error("Unsupported client or engine");
+        const bool ubi = win32::ubisoft(engine);
+        auto *base = reinterpret_cast<unsigned char *>(engine);
+        auto bind = [&]<class Fn>(Fn &original, Fn replacement, DWORD rva, const char *name) {
+            auto slot = reinterpret_cast<Fn *>(base + rva);
+            original = reinterpret_cast<Fn>(GetProcAddress(client, name));
+            if (!original || !win32::readable(slot, sizeof(Fn)) || *slot != original ||
+                !replace_import(slot, original, replacement))
+                throw std::runtime_error(std::string("Cannot intercept ") + name);
+        };
+        const bool local = fs::exists(game_bin / L"upc.json");
+        if (!local) {
+            current_account = reinterpret_cast<Account>(GetProcAddress(client, "UPLAY_USER_GetAccountIdUtf8"));
+            if (!current_account) throw std::runtime_error("Ubisoft account API unavailable");
+        }
+        bind(start_client, start_game, ubi ? 0x34FBB48 : 0x8443C98, "UPLAY_Start");
+        if (!local) {
+            // The account is available after sign-in, before the first save request.
+            bind(list_saves, list_profiles, ubi ? 0x34FBBE8 : 0x8443D48, "UPLAY_SAVE_GetSavegames");
+            bind(open_save, open_profile, ubi ? 0x34FBBD8 : 0x8443D58, "UPLAY_SAVE_Open");
+        }
+    }
+
+    void install(HMODULE engine) noexcept {
+        const char *build = !win32::supported_engine(engine) ? "unknown" :
+                            win32::plus(engine) ? "Ubisoft+" :
+                            win32::ubisoft(engine) ? "Ubisoft Connect" : "Steam";
+        log::get()->info("Disrupt_64.dll at {} ({})", static_cast<void *>(engine), build);
+        if (win32::supported_engine(engine) && !GetModuleHandleW(L"EasyAntiCheat_x64.dll"))
+            ensure_launcher_argument(engine);
+        if (unlock_dlc) {
+            try {
+                install_profile(engine);
+            } catch (const std::exception &e) {
+                log::get("dlc")->warn("DLC unlock skipped: {}", e.what());
             }
         }
         if (cpu_limit.max_cores) {
@@ -155,19 +278,7 @@ namespace {
     }
 
     auto replace_resolver(Resolver expected, Resolver replacement) noexcept -> bool {
-        DWORD old {};
-        if (!VirtualProtect(resolver_slot, sizeof(Resolver), PAGE_READWRITE, &old)) {
-            return false;
-        }
-        auto *previous =
-            InterlockedCompareExchangePointer(reinterpret_cast<void *volatile *>(resolver_slot),
-                                              reinterpret_cast<void *>(replacement),
-                                              reinterpret_cast<void *>(expected));
-        DWORD ignored {};
-        if (!VirtualProtect(resolver_slot, sizeof(Resolver), old, &ignored)) {
-            log::get()->warn("Could not restore import table protection");
-        }
-        return previous == reinterpret_cast<void *>(expected);
+        return replace_import(resolver_slot, expected, replacement);
     }
 
     auto WINAPI resolve_export(HMODULE module, LPCSTR name) noexcept -> FARPROC {
@@ -220,9 +331,6 @@ namespace {
         if (!name || _wcsicmp(name + 1, L"WatchDogs2.exe") != 0) {
             return;
         }
-        // Resolve against WatchDogs2.exe, not the ASI directory or current directory.
-        wcscpy_s(name + 1, _countof(L"WatchDogs2.exe"), L"dbdata.dll");
-        local_build = win32::unsigned_dbdata(path);
 
         const auto size = GetModuleFileNameW(self, path, _countof(path));
         if (size < 4 || size >= _countof(path)) {
@@ -273,15 +381,8 @@ namespace {
             log::get()->info("Flickering Fix: {}", fix_flickering);
             log::get()->info("Anisotropic Filtering: {}", force_af);
             log::get()->info("Flip Model: {}, AllowTearing: {}", flip_model, allow_tearing);
-            if (local_build) {
-                log::get()->info("Unsigned dbdata.dll in game directory: skipping plugin EAC check");
-            }
         }
-        if (!allow_patches() || (!skip_intro && !fix_flickering && !force_af && !flip_model &&
-                                 !collectibles.any() && !dlss_enabled && !fix_movement && !background_play &&
-                                 trigger_strength == 0 && !cpu_limit.max_cores && !unlock_dlc)) {
-            return;
-        }
+        if (!allow_patches()) return;
         if (auto engine = GetModuleHandleW(L"Disrupt_64.dll")) {
             install(engine);
         } else if (arm_launcher(GetModuleHandleW(nullptr))) {

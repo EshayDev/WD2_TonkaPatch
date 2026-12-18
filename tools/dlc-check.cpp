@@ -40,6 +40,18 @@ Bytes read(const fs::path &path) {
 }
 
 int wmain(int argc, wchar_t **argv) {
+    if (argc >= 2 && std::wstring_view(argv[1]) == L"--resolve") {
+        if (argc != 4 && argc != 5) return 19;
+        try {
+            const auto profile = dlc::find_profile(fs::absolute(argv[2]), {}, {},
+                static_cast<unsigned>(std::stoul(argv[3])), nullptr, argc == 5 ? fs::path(argv[4]) : fs::path{});
+            std::wcout << profile.file << L'\n';
+            return 0;
+        } catch (const std::exception &error) {
+            std::cerr << error.what() << '\n';
+            return 20;
+        }
+    }
     auto dir = fs::current_path() / ("dlc-test-" + std::to_string(GetCurrentProcessId()));
     if (!fs::create_directory(dir)) return 1;
     const auto file = dir / "1.save";
@@ -65,20 +77,44 @@ int wmain(int argc, wchar_t **argv) {
         fs::create_directories(path.parent_path());
         fs::copy_file(file, path);
     };
-    auto refuses = [&](const fs::path &path) {
-        try { dlc::find_profile(bin, connect, path); }
+    auto resolve = [&](unsigned app, const char *account, const fs::path &path = {}) {
+        return dlc::find_profile(bin, connect, path, app, account, bin / "Documents").file;
+    };
+    auto refuses = [&](unsigned app, const char *account) {
+        try { resolve(app, account); }
         catch (const std::runtime_error &) { return true; }
         return false;
     };
-    if (!refuses({})) return 8;
+    if (!refuses(3619, nullptr)) return 8;
     add(steam);
-    if (dlc::find_profile(bin, connect, {}) != steam || !refuses(ubi)) return 9;
+    if (resolve(3619, "account-a") != steam || !refuses(3619, "account-b")) return 9;
     add(ubi);
-    if (!refuses({}) || dlc::find_profile(bin, connect, ubi) != ubi) return 10;
-    fs::remove(steam);
-    if (dlc::find_profile(bin, connect, {}) != ubi) return 11;
+    if (resolve(2688, "account-b") != ubi || !refuses(2688, "account-a")) return 10;
+    add(connect / "account-a/2688/1.save");
+    if (resolve(3619, "account-a") != steam || !refuses(3619, nullptr)) return 11;
     add(local);
-    if (dlc::find_profile(bin, connect, {}) != local || dlc::find_profile(bin, connect, ubi) != ubi) return 12;
+    const auto json = bin / "upc.json";
+    std::ofstream(json) << R"({"SavePath":"saves","UseAppIdInName":true})";
+    if (resolve(3619, nullptr) != local || resolve(3619, nullptr, ubi) != ubi) return 12;
+    if (!refuses(2688, "account-b")) return 13;
+    const auto flat = bin / "other folder/1.save";
+    add(flat);
+    std::ofstream(json) << "{\"SavePath\":\"" << flat.parent_path().generic_string()
+                        << "\",\"UseAppIdInName\":false}";
+    if (resolve(2688, nullptr) != flat) return 14;
+    std::ofstream(json) << R"({"SavePath":"other\u0020folder","UseAppIdInName":false})";
+    if (resolve(3619, nullptr) != flat) return 15;
+    std::ofstream(json) << "{";
+    if (!refuses(3619, "account-a")) return 16;
+    const auto cpy = bin / "CPY.ini";
+    const auto standard = bin / "Documents/CPY_SAVES/Player/UPLAY/2688/1.save";
+    add(standard);
+    std::ofstream(cpy) << "[Settings]\nPlayerName=Player\nAppID=2688\nSavePath=%DEFAULT_CPY_DIR%\n";
+    if (resolve(3619, nullptr) != standard) return 17;
+    const auto custom = bin / "other folder/Player/UPLAY/3619/1.save";
+    add(custom);
+    std::ofstream(cpy) << "[Settings]\nPlayerName=Player\nAppID=3619\nSavePath=" << flat.parent_path().string() << '\n';
+    if (resolve(2688, nullptr) != custom || resolve(0, nullptr, steam) != steam) return 18;
     fs::remove_all(bin);
     fs::remove_all(dir / "Ubisoft Connect");
     std::cout << original.size() << " -> " << result.size() << " bytes\n";

@@ -8,6 +8,8 @@ Place `WD2_TonkaTools.asi` and `WD2_TonkaTools.ini` beside `WatchDogs2.exe` in `
 
 Put each pack in its own folder under `data_win64\TonkaTools`. Use game-relative loose paths or a matching FAT/DAT pair named after the folder or `patch3`. A pair takes precedence over loose files in the same folder. Flat pairs are also supported. Use uncompressed WD2 FAT5 v11 packs or compatible stock-format archives. Native DLLs, ASIs and ScriptHook mods are not data packs.
 
+Only install native packs from sources you trust. Keep the DLL named by `Provider` beside the pack’s `pack.ini`. TonkaTools skips the entire generated pack if a higher-priority pack already supplies one of its files.
+
 Launch once to discover packs. Move entire sections higher in the INI to give them priority. The first enabled pack wins each conflicting file. Check `WD2_TonkaTools.log` for conflicts. Restart after changes. Keep external patch3 archives separate from the game root if you want TonkaTools to control their order.
 
 An optional `pack.ini` can supply a display name, description, initial state and comma-separated folder IDs for initial placement:

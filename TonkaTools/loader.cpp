@@ -9,20 +9,15 @@
 
 #include "archive.hpp"
 #include "logger.hpp"
-#include "win32/dbdata.hpp"
 
 namespace {
     using namespace tt;
     Path   bin, data;
     Result files;
-    bool   local_build {};
     void   note(const std::string &s) {
         log::get("loader")->info("{}", s);
     }
     auto allow_patches() noexcept -> bool {
-        if (local_build) {
-            return true;
-        }
         if (GetModuleHandleW(L"EasyAntiCheat_x64.dll")) {
             note("Easy Anti-Cheat loaded. Skipping all patches.");
             return false;
@@ -115,7 +110,6 @@ namespace {
             return;
         bin         = Path(path).parent_path();
         data        = bin.parent_path() / "data_win64";
-        local_build = win32::unsigned_dbdata((bin / "dbdata.dll").c_str());
         auto               iniPath = bin / "WD2_TonkaTools.ini";
         mINI::INIStructure ini;
         if (!mINI::INIFile(iniPath.string()).read(ini))
@@ -123,7 +117,6 @@ namespace {
         if (flag(ini, "Logging", "Enabled"))
             log::init((bin / "WD2_TonkaTools.log").c_str());
         note("WD2_TonkaTools loaded");
-        if (local_build) note("Unsigned dbdata.dll in game directory: skipping plugin EAC check");
         if (!allow_patches())
             return;
         auto mutex = CreateMutexW(nullptr, FALSE, L"Local\\WD2_TonkaTools_cache_v1");
@@ -134,7 +127,7 @@ namespace {
             return;
         }
         const auto begin = std::chrono::steady_clock::now();
-        files = build(bin.parent_path(), iniPath, ini, note);
+        files = build(bin.parent_path(), iniPath, ini, note, [](const char *message) { note(message); });
         const auto elapsed = std::chrono::steady_clock::now() - begin;
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed);
         log::get("loader")->info("build took {} ms", ms.count());

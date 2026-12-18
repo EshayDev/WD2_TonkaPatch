@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include "packs.hpp"
+#include "provider.hpp"
 
 namespace tt {
     namespace fs       = std::filesystem;
@@ -149,7 +150,8 @@ namespace tt {
     }
 
     template<class Log>
-    Result build(const Path &game, const Path &iniPath, const mINI::INIStructure &ini, Log log) {
+    Result build(const Path &game, const Path &iniPath, const mINI::INIStructure &ini, Log log,
+                 ProviderLog provider_log = nullptr) {
         if (!flag(ini, "Loader", "Enabled")) {
             log("Loader disabled");
             return {};
@@ -180,11 +182,30 @@ namespace tt {
         for (auto &p : enabled) {
             Table items;
             try {
-                if (!p.asis.empty() || !p.provider.empty())
-                    throw std::runtime_error("Native pack not supported");
+                if (!p.asis.empty()) throw std::runtime_error("ASI packs are not supported");
                 mINI::INIStructure manifest;
                 const auto meta = root / p.id / "pack.ini";
-                if (fs::is_regular_file(meta) && mINI::INIFile(meta.string()).read(manifest) &&
+                if (!p.provider.empty()) {
+                    if (!provider_log || !fs::is_directory(meta.parent_path()) ||
+                        p.provider.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
+                        throw std::runtime_error("Invalid or unavailable pack provider");
+                    const auto dll = meta.parent_path() / (p.provider + ".dll");
+                    // Providers may own hooks for the lifetime of the engine.
+                    const auto module = LoadLibraryExW(dll.c_str(), nullptr,
+                        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+                    if (!module) throw std::runtime_error("Cannot load " + dll.string());
+                    auto prepare = reinterpret_cast<PrepareV1>(GetProcAddress(module, "PreparePackV1"));
+                    auto activate = reinterpret_cast<ActivateV1>(GetProcAddress(module, "ActivatePackV1"));
+                    if (!prepare || !activate) throw std::runtime_error("Incompatible pack provider");
+                    if (!prepare(meta.parent_path().c_str(), iniPath.c_str(), provider_log)) continue;
+                    archive(meta.parent_path() / "generated.fat", p.id, items);
+                    // A partial database set can reference missing banks or strings.
+                    for (const auto &[key, item] : items)
+                        if (mods.contains(key))
+                            throw std::runtime_error("Required asset already supplied by " + mods.at(key).owner);
+                    if (items.empty() || !activate(GetModuleHandleW(L"Disrupt_64.dll"), provider_log))
+                        throw std::runtime_error("Provider did not activate");
+                } else if (fs::is_regular_file(meta) && mINI::INIFile(meta.string()).read(manifest) &&
                     manifest.has("Variants"))
                     items = variants(root / p.id, p, manifest, ini);
                 else

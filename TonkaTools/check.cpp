@@ -46,7 +46,7 @@ int main() {
                 messages += s + '\n';
                 if (s.starts_with("Cache hit"))
                     hit = true;
-            });
+            }, [](const char *) {});
             if (result.fat.empty())
                 return std::string {};
             Table t;
@@ -89,6 +89,14 @@ int main() {
         if (!run().empty()) return 13;
         std::ofstream(config) << "[Pair]\nEnabled=true\nNews=false\nApp=true\n[Loose]\nEnabled=false\n";
         if (!run().empty() || !messages.contains("Skipped Pair")) return 14;
+        // A provider must never resolve outside bin/TonkaTools or fall back
+        // to mounting the pack's loose cache when the companion is absent.
+        std::ofstream(root / "Pair/pack.ini") << "[Pack]\nProvider=../Bad\n";
+        if (!run().empty() || !messages.contains("Invalid or unavailable pack provider")) return 15;
+        std::ofstream(root / "Pair/pack.ini") << "[Pack]\nProvider=MissingCompanion\n";
+        if (!run().empty() || !messages.contains("Cannot load")) return 16;
+        std::ofstream(config) << "[Pair]\nEnabled=false\n[Loose]\nEnabled=false\n";
+        if (!run().empty() || messages.contains("Cannot load")) return 17;
         fs::remove_all(game);
         return 0;
     } catch (const std::exception &e) {

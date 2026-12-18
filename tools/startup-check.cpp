@@ -14,13 +14,12 @@
 #include <Windows.h>
 
 int wmain(int argc, wchar_t **argv) {
-    if (argc != 4) {
+    if (argc != 4 && argc != 5) {
         return 2;
     }
     namespace fs                 = std::filesystem;
     const std::wstring_view mode = argv[3];
-    const bool local = mode == L"local";
-    const bool early_defaults = mode == L"early" || mode.starts_with(L"protected") || local;
+    const bool early_defaults = mode == L"early" || mode.starts_with(L"protected");
     const bool movement = mode.starts_with(L"movement-");
     const bool background = mode.starts_with(L"background-");
     const bool triggers = mode.starts_with(L"triggers-");
@@ -39,12 +38,12 @@ int wmain(int argc, wchar_t **argv) {
     const bool flip = mode == L"flip-only" || mode == L"flip-mismatch" || (fg && mode != L"fg-no-flip");
     const bool reveal = mode == L"collectibles-only" || mode == L"gnomes-only";
     const bool dlss = mode == L"dlss-only" || mode == L"dlss-mismatch" || (fg && mode != L"fg-no-dlss");
-    const bool protected_session = mode == L"protected" || mode == L"protected-late" || local;
+    const bool protected_session = mode == L"protected" || mode == L"protected-late";
     if (mode != L"early" && mode != L"loaded" && mode != L"disabled" && mode != L"mismatch" &&
         !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !background && !triggers && !cpu && !dlc) {
         return 2;
     }
-    const auto dir = fs::absolute(argv[0]).parent_path() / mode;
+    const auto dir = fs::absolute(argv[0]).parent_path() / (argc == 5 ? L"launcher-present" : mode);
     fs::create_directories(dir);
     const auto plugin = dir / L"WD2_TonkaPatch.asi";
     fs::copy_file(argv[1], plugin, fs::copy_options::overwrite_existing);
@@ -53,10 +52,10 @@ int wmain(int argc, wchar_t **argv) {
     std::ofstream(dir / L"WD2_TonkaPatch.ini")
         << "[Logging]\nEnabled=" << (silent ? "false" : "true")
         << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || background || movement || af || flip || reveal || dlss || triggers || cpu || dlc ? "false" : "true")
-        << (dlc || (protected_session && !local) ? "\n[Unlock DLC]\nEnabled=true\nSavePath=invalid-test-path" : "")
-        << (cpu || (protected_session && !local) ? "\n[CPU Core Limit]\nEnabled=true" : "")
+        << (dlc || protected_session ? "\n[Unlock DLC]\nEnabled=true\nSavePath=invalid-test-path" : "")
+        << (cpu || protected_session ? "\n[CPU Core Limit]\nEnabled=true" : "")
         << (mode == L"cpu-delay" ? "\nMaxCores=2\nDelaySeconds=1" : "")
-        << (mode == L"cpu-sparse" || (protected_session && !local) ? "\nMaxCores=2" : "")
+        << (mode == L"cpu-sparse" || protected_session ? "\nMaxCores=2" : "")
         << (mode == L"cpu-invalid" ? "\nMaxCores=0" : "")
         << (early_defaults ? "" : "\n[Impulse Triggers]\nEnabled=")
         << (early_defaults ? "" : triggers ? "true" : "false")
@@ -74,10 +73,6 @@ int wmain(int argc, wchar_t **argv) {
         << "\n[Flip Model]\nEnabled=" << (flip || protected_session ? "true" : "false")
         << "\n[Flickering Fix]\nEnabled=false\n[Anisotropic Filtering]\nEnabled="
         << (af ? "true" : "false") << '\n';
-    if (protected_session) {
-        // The file beside the ASI should not count; only the isolated test host's bin does.
-        fs::copy_file(plugin, dir / L"dbdata.dll", fs::copy_options::overwrite_existing);
-    }
 
     const bool early = mode == L"early" || mode == L"protected-late";
     if (early && !LoadLibraryW(plugin.c_str())) {
@@ -111,8 +106,15 @@ int wmain(int argc, wchar_t **argv) {
                           : std::array{0x6EF2A00, 0x6EFA309, 0x6EFA339, 0x6EFA282, 0x6EFA192, 0x6F0DE24, 0x6EF83DD};
     const auto samplers = plus ? std::array{0xFB92D50, 0xFC46762}
                           : ubi ? std::array{0xD137850, 0xD1D6732} : std::array{0x6EF6560, 0x6F199DF};
-    // DONT_RESOLVE_DLL_REFERENCES skips import resolution. Populate just the
-    // device slot to exercise the shared flickering/DLSS path without a GPU.
+    // DONT_RESOLVE_DLL_REFERENCES skips import resolution.
+    const std::wstring original_args = GetCommandLineW();
+    auto *command = reinterpret_cast<decltype(&GetCommandLineW) *>(base + 0x8442738);
+    if (!ubi) {
+        DWORD old {}, ignored {};
+        if (!VirtualProtect(command, sizeof(*command), PAGE_READWRITE, &old)) return 40;
+        *command = GetCommandLineW;
+        if (!VirtualProtect(command, sizeof(*command), old, &ignored)) return 41;
+    }
     auto **device = reinterpret_cast<FARPROC *>(base + (ubi ? 0x34FBA30 : 0x8443B10));
     FARPROC create_device {};
     if (dlss) {
@@ -163,8 +165,13 @@ int wmain(int argc, wchar_t **argv) {
     if (!GetProcAddress(engine, "RunGameEx")) {
         return 9;
     }
-    const bool enabled = mode == L"early" || mode == L"loaded" || local || silent;
-    const bool defaults = mode == L"early" || local;
+    if (!ubi) {
+        auto expected_args = original_args;
+        if (!protected_session && argc == 4) expected_args += L" -eac_launcher";
+        if (original_args != GetCommandLineW() || expected_args != (*command)()) return 42;
+    }
+    const bool enabled = mode == L"early" || mode == L"loaded" || silent;
+    const bool defaults = mode == L"early";
     DWORD_PTR current {};
     if (!GetProcessAffinityMask(GetCurrentProcess(), &current, &system)) return 29;
     if (mode == L"cpu-delay") {
@@ -211,7 +218,7 @@ int wmain(int argc, wchar_t **argv) {
     }
     for (const auto rva : swap) {
         const auto stock = rva == swap[4] ? 0x41 : 0xFF;
-        if (base[rva] != ((flip && mode != L"flip-mismatch") || local ? 0xE9 : stock)) {
+        if (base[rva] != ((flip && mode != L"flip-mismatch") ? 0xE9 : stock)) {
             std::printf("Unexpected flip hook state at RVA %x.\n", rva);
             return 17;
         }
@@ -237,7 +244,7 @@ int wmain(int argc, wchar_t **argv) {
     const std::string lines(std::istreambuf_iterator<char>(log_file), {});
     if (lines.contains("[dlc]") != dlc) return 33;
     if (dlc && !lines.contains("SavePath must be")) return 34;
-    if (protected_session && !local && !lines.contains("Skipping all patches")) {
+    if (protected_session && !lines.contains("Skipping all patches")) {
         return 13;
     }
     if (mismatch && !lines.contains("signature mismatch")) {
