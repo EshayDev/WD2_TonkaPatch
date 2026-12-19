@@ -14,6 +14,7 @@
 #include "hooks/intro_skip.hpp"
 #include "hooks/impulse_triggers.hpp"
 #include "hooks/movement.hpp"
+#include "hooks/steering.hpp"
 #include "hooks/ultrawide.hpp"
 #include "hooks/flickering.hpp"
 #include "hooks/flip_model.hpp"
@@ -34,6 +35,8 @@ namespace {
     float trigger_strength {};
     bool fix_movement {};
     bool fix_hacking {};
+    hooks::ControllerMovement walking {};
+    hooks::Steering steering {};
     bool ultrawide {};
     bool fix_flickering {};
     bool force_af {};
@@ -254,7 +257,8 @@ namespace {
         if (background_play) hooks::install_background_play(engine);
         if (trigger_strength > 0) hooks::install_impulse_triggers(engine, trigger_strength);
         if (fix_movement) hooks::install_movement(engine);
-        if (fix_hacking) hooks::install_hacking_movement(engine);
+        if (fix_hacking || walking.enabled) hooks::install_controller_movement(engine, walking, fix_hacking);
+        if (steering.enabled) hooks::install_steering(engine, steering);
         if (ultrawide) hooks::install_ultrawide(engine);
         if (proxy_present::enabled && (!dlss_enabled || !flip_model)) {
             log::get()->warn("Frame Generation requires Flip Model and a working DLSS or DLAA mode");
@@ -357,6 +361,16 @@ namespace {
         }
         fix_movement = enabled(path, L"High FPS Movement Fix");
         fix_hacking = enabled(path, L"Hacking Movement Fix");
+        steering.enabled = enabled(path, L"Controller Steering");
+        steering.linear = enabled(path, L"Controller Steering", L"LinearResponse", L"false");
+        wchar_t zone[16];
+        GetPrivateProfileStringW(L"Controller Steering", L"DeadZone", L"10", zone, _countof(zone), path);
+        steering.percent = hooks::stick::parse(zone);
+        walking.enabled = enabled(path, L"Controller Movement");
+        GetPrivateProfileStringW(L"Controller Movement", L"DeadZone", L"10", zone, _countof(zone), path);
+        walking.percent = hooks::stick::parse(zone);
+        GetPrivateProfileStringW(L"Controller Movement", L"ResponseExponent", L"4", zone, _countof(zone), path);
+        walking.exponent = hooks::ControllerMovement::parse_exponent(zone);
         ultrawide = enabled(path, L"Ultrawide Cutscenes");
         fix_flickering = enabled(path, L"Flickering Fix");
         force_af = enabled(path, L"Anisotropic Filtering");

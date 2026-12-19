@@ -7,6 +7,8 @@
 - Limit CPU affinity to prevent crashes on processors with more than 16 threads.
 - Fix sideways sliding when strafing above 60 FPS.
 - Prevent sudden stops when hacking while running forward with a controller.
+- Adjust the controller dead zone and response curve for on-foot movement.
+- Adjust the controller steering dead zone and optionally use a linear response.
 - Restore impulse trigger rumble on Xbox controllers.
 - Remove pillarboxing from in-engine cutscenes on ultrawide displays.
 - Fix flickering lighting and shadows on modern GPUs.

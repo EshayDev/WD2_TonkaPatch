@@ -22,6 +22,9 @@ int wmain(int argc, wchar_t **argv) {
     const bool early_defaults = mode == L"early" || mode.starts_with(L"protected");
     const bool movement = mode.starts_with(L"movement-");
     const bool hacking = mode == L"hacking-only" || mode == L"hacking-mismatch";
+    const bool walking = mode == L"walking-only" || mode == L"walking-mismatch" || mode == L"walking-invalid";
+    const bool shared_movement = hacking || walking;
+    const bool steering = mode.starts_with(L"steering-");
     const bool wide = mode.starts_with(L"ultrawide-");
     const bool background = mode.starts_with(L"background-");
     const bool triggers = mode.starts_with(L"triggers-");
@@ -42,7 +45,7 @@ int wmain(int argc, wchar_t **argv) {
     const bool dlss = mode == L"dlss-only" || mode == L"dlss-mismatch" || (fg && mode != L"fg-no-dlss");
     const bool protected_session = mode == L"protected" || mode == L"protected-late";
     if (mode != L"early" && mode != L"loaded" && mode != L"disabled" && mode != L"mismatch" &&
-        !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !hacking && !wide && !background && !triggers && !cpu && !dlc) {
+        !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !shared_movement && !steering && !wide && !background && !triggers && !cpu && !dlc) {
         return 2;
     }
     const auto dir = fs::absolute(argv[0]).parent_path() / (argc == 5 ? L"launcher-present" : mode);
@@ -53,7 +56,7 @@ int wmain(int argc, wchar_t **argv) {
     std::ofstream(log_path) << "previous session";
     std::ofstream(dir / L"WD2_TonkaPatch.ini")
         << "[Logging]\nEnabled=" << (silent ? "false" : "true")
-        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || background || movement || hacking || wide || af || flip || reveal || dlss || triggers || cpu || dlc ? "false" : "true")
+        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || background || movement || shared_movement || steering || wide || af || flip || reveal || dlss || triggers || cpu || dlc ? "false" : "true")
         << (early_defaults ? "" : "\n[Ultrawide Cutscenes]\nEnabled=")
         << (early_defaults ? "" : wide ? "true" : "false")
         << (dlc || protected_session ? "\n[Unlock DLC]\nEnabled=true\nSavePath=invalid-test-path" : "")
@@ -72,6 +75,14 @@ int wmain(int argc, wchar_t **argv) {
         << (movement ? "\n[High FPS Ragdoll Fix]\nEnabled=true" : "")
         << (early_defaults ? "" : "\n[Hacking Movement Fix]\nEnabled=")
         << (early_defaults ? "" : hacking ? "true" : "false")
+        << (early_defaults ? "" : "\n[Controller Movement]\nEnabled=")
+        << (early_defaults ? "" : walking ? "true" : "false")
+        << (mode == L"walking-only" ? "\nDeadZone=2\nResponseExponent=8" : "")
+        << (mode == L"walking-invalid" ? "\nDeadZone=100\nResponseExponent=0" : "")
+        << (early_defaults ? "" : "\n[Controller Steering]\nEnabled=")
+        << (early_defaults ? "" : steering ? "true" : "false")
+        << (mode == L"steering-only" ? "\nDeadZone=2\nLinearResponse=true" : "")
+        << (mode == L"steering-invalid" ? "\nDeadZone=-1" : "")
         << "\n[DLSS]\nMode=" << (dlss ? "Quality" : "Off")
         << (fg ? "\n[Frame Generation]\nEnabled=true" : "")
         << "\n[Collectibles Reveal]\nMoneyBags=" << (mode == L"collectibles-only" ? "true" : "false")
@@ -146,6 +157,8 @@ int wmain(int argc, wchar_t **argv) {
         }
     }
     const bool mismatch = mode.ends_with(L"mismatch");
+    const int steering_sites[] {hacking_sites.front() + 12, ubi ? 0x1DB1518 : 0x6B69491,
+                                ubi ? 0x1DC7045 : 0x6B7FBA7, ubi ? 0x1DCA52D : 0x6B83237};
     if (mismatch) {
         // A mismatch in the last signature must leave the other sites untouched.
         auto *test = mode == L"af-mismatch" ? base + samplers.back() + 7 : base + branches[count - 1] - 1;
@@ -154,7 +167,8 @@ int wmain(int argc, wchar_t **argv) {
         }
         if (dlss) test = base + history;
         if (movement) test = base + strafe + 1;
-        if (hacking) test = base + hacking_sites.back() + 2;
+        if (shared_movement) test = base + hacking_sites.back() + 2;
+        if (steering) test = base + steering_sites[3] + 2;
         if (wide) test = base + lens + 7;
         if (background) test = base + focus - 2;
         if (triggers) test = base + stop + 7;
@@ -212,7 +226,7 @@ int wmain(int argc, wchar_t **argv) {
     if (base[focus] != 0x74 || base[focus+1] != (keep_running ? (ubi ? 0x7B : 0x7C) : 0x09)) return 25;
     if ((base[strafe] == 0xE9) != (defaults || (movement && !mismatch))) return 24;
     for (auto site : hacking_sites)
-        if ((base[site] == 0xE9) != (defaults || (hacking && !mismatch))) return 44;
+        if ((base[site] == 0xE9) != (defaults || (shared_movement && !mismatch))) return 44;
     for (auto site : {aspect, crop, lens})
         if ((base[site] == 0xE9) != (defaults || (wide && !mismatch))) return 43;
     // These are on-foot motion states, not vehicle controllers. In particular,
@@ -222,7 +236,9 @@ int wmain(int argc, wchar_t **argv) {
                      0x4D73840, 0x4D73890, 0x4D7256E, 0x4D737F3, 0x4D738F0, 0x4D7267B})
         if (base[rva] != 0x53) return 22;
     // Legacy settings must leave the wheeled controller and steering input alone.
-    if (!ubi && (base[0x7090D10] != 0x53 || base[0x70939EB] != 0xF3 || base[0x6B7FBA7] != 0xF3)) return 23;
+    if (!ubi && (base[0x7090D10] != 0x53 || base[0x70939EB] != 0xF3)) return 23;
+    for (auto site : steering_sites)
+        if ((base[site] == 0xE9) != (defaults || (steering && !mismatch))) return 45;
     for (auto rva : render) {
         if ((base[rva] == 0xE9) != (dlss && !mismatch)) {
             std::printf("Unexpected DLSS hook state at RVA %x.\n", rva);
@@ -261,6 +277,11 @@ int wmain(int argc, wchar_t **argv) {
     std::ifstream log_file(log_path);
     const std::string lines(std::istreambuf_iterator<char>(log_file), {});
     if (lines.contains("[dlc]") != dlc) return 33;
+    if ((defaults || mode == L"walking-invalid") &&
+        !lines.contains("Controller movement: 10% dead zone, exponent 4")) return 48;
+    if (mode == L"walking-only" && !lines.contains("Controller movement: 2% dead zone, exponent 8")) return 49;
+    if ((defaults || mode == L"steering-invalid") && !lines.contains("Steering dead zone 10%, squared")) return 46;
+    if (mode == L"steering-only" && !lines.contains("Steering dead zone 2%, linear")) return 47;
     if (dlc && !lines.contains("SavePath must be")) return 34;
     if (protected_session && !lines.contains("Skipping all patches")) {
         return 13;

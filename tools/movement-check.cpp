@@ -1,9 +1,27 @@
 #include "hooks/movement_policy.hpp"
 #include "hooks/hacking_policy.hpp"
+#include "hooks/movement.hpp"
 #include <initializer_list>
 #include <cmath>
 
 int main() {
+    using namespace hooks::stick;
+    if (parse(L"0") || parse(L"99") != 99 || parse(L"100") != 10 || parse(L"2x") != 10) return 20;
+    using Walk = hooks::ControllerMovement;
+    if (Walk::parse_exponent(L"1") != 1 || Walk::parse_exponent(L"8") != 8 ||
+        Walk::parse_exponent(L"0") != 4 || Walk::parse_exponent(L"9") != 4 ||
+        Walk::parse_exponent(L"bad") != 4 || Walk{}.filter_exponent() != 1.f ||
+        Walk{true, 25, 8}.filter_exponent() != 2.f) return 22;
+    Sample sample{4000, -16384, 100};
+    if (!sample.current(0, -.5f, 150) || sample.current(0, -.5f, 151) ||
+        sample.current(0, 0, 105) || sample.current(.3f, -.5f, 105)) return 23;
+    for (int i = -32768; i <= 32767; ++i) {
+        const auto lx = static_cast<short>(i);
+        const float x = normalize(lx);
+        if (!matches(lx, std::abs(i) <= 7848 ? 0.f : x) ||
+            matches(lx, 0.f) != (std::abs(i) <= 7848) ||
+            (std::abs(x) <= .1f) != (std::abs(i) <= 3276)) return 21;
+    }
     using namespace hooks::hacking;
     Pad pad;
     Step step{42, 0, 0, 1, 5.25f};

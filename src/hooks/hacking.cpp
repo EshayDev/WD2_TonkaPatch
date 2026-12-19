@@ -1,5 +1,6 @@
 #include "hooks/movement.hpp"
 #include "hooks/hacking_policy.hpp"
+#include "hooks/stick_filter.hpp"
 #include "logger.hpp"
 #include "win32/image.hpp"
 
@@ -18,6 +19,10 @@ namespace {
     std::array<MidHook, 7> hooks_installed;
     std::mutex guard;
     Pad pad;
+    hooks::ControllerMovement walking;
+    hooks::StickFilter filter;
+    bool fix_hacking {};
+    std::array<hooks::stick::Sample, XUSER_MAX_COUNT> sticks {};
     Step pending, standing;
     std::uintptr_t reset_owner {}, consumer {};
 
@@ -38,8 +43,11 @@ namespace {
         if (slot >= XUSER_MAX_COUNT) return;
         const auto input = read<XINPUT_STATE>(ctx.rdi).Gamepad;
         std::lock_guard lock(guard);
-        pad.update(slot, (input.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0,
-                   input.sThumbLX, input.sThumbLY, now_ms());
+        const auto now = now_ms();
+        sticks[slot] = {input.sThumbLX, input.sThumbLY, now};
+        if (fix_hacking)
+            pad.update(slot, (input.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0,
+                       input.sThumbLX, input.sThumbLY, now);
     }
 
     // Distinguish the transient input reset from a real movement event
@@ -59,14 +67,36 @@ namespace {
         consumer = 0;
     }
 
+    void adjust_walk(std::uintptr_t owner, std::int64_t now, float &x, float &y) {
+        const auto event_x = read<float>(owner + 0x7B4);
+        const auto event_y = read<float>(owner + 0x7B8);
+        const hooks::stick::Sample *source = nullptr;
+        for (const auto &sample : sticks) {
+            if (!sample.current(event_x, event_y, now)) continue;
+            if (source) return; // Ambiguous controller ownership.
+            source = &sample;
+        }
+        if (!source) return;
+        float pair[] {hooks::stick::normalize(source->x), hooks::stick::normalize(source->y)};
+        filter.apply(pair, walking.percent / 100.f, walking.filter_exponent());
+        x = pair[0];
+        y = pair[1];
+    }
+
     void axes(Context &ctx) {
         std::unique_lock lock(guard);
         const auto command = read<std::uintptr_t>(ctx.rdi + 0x640);
         auto &x = ctx.xmm1.f32[0];
         auto &y = ctx.xmm0.f32[0];
         const auto now = now_ms();
-        const bool restore = x == 0 && y == 0 && ctx.rdi == reset_owner &&
-                             read<unsigned char>(ctx.rdi + 0x5F9) && pad.can_continue(standing, command, now);
+        const bool active = read<unsigned char>(ctx.rdi + 0x5F9) != 0;
+        // Only recover small inputs for a recently consumed on-foot command.
+        // Never refill a movement reset from raw stick data.
+        if (walking.enabled && active && ctx.rdi != reset_owner && command &&
+            command == standing.command && now - standing.time <= 50)
+            adjust_walk(ctx.rdi, now, x, y);
+        const bool restore = fix_hacking && active && x == 0 && y == 0 && ctx.rdi == reset_owner &&
+                             pad.can_continue(standing, command, now);
         if (restore) {
             // Only the local direction. The game's own magnitude calculation,
             // sprint transition and subsequent speed limits still run.
@@ -94,13 +124,20 @@ namespace {
     }
 }
 
-void hooks::install_hacking_movement(HMODULE engine) noexcept {
-    auto logger = log::get("hooks.hacking");
+void hooks::install_controller_movement(HMODULE engine, ControllerMovement settings, bool hacking_fix) noexcept {
+    auto logger = log::get("hooks.controller");
     if (!win32::supported_engine(engine)) {
-        logger->warn("Unsupported build. Keeping original hacking movement.");
+        logger->warn("Unsupported build. Keeping original controller movement.");
         return;
     }
     const bool ubi = win32::ubisoft(engine);
+    walking = settings;
+    fix_hacking = hacking_fix;
+    if (walking.enabled && !filter.init(engine)) {
+        logger->warn("Movement helper signature mismatch at {:x}", filter.mismatch_rva());
+        walking.enabled = false;
+        if (!fix_hacking) return;
+    }
     struct Site {
         int rva;
         void (*callback)(Context &);
@@ -126,7 +163,7 @@ void hooks::install_hacking_movement(HMODULE engine) noexcept {
     for (const auto &site : sites) {
         if (!win32::readable(base + site.rva, site.signature.size()) ||
             std::memcmp(base + site.rva, site.signature.data(), site.signature.size())) {
-            logger->warn("Hacking movement signature mismatch at {:x}", site.rva);
+            logger->warn("Controller movement signature mismatch at {:x}", site.rva);
             return;
         }
     }
@@ -135,11 +172,13 @@ void hooks::install_hacking_movement(HMODULE engine) noexcept {
     for (size_t i = 0; i < installed.size(); ++i) {
         auto hook = MidHook::create(base + sites[i].rva, sites[i].callback);
         if (!hook) {
-            logger->warn("Cannot install hacking movement hook at {:x}", sites[i].rva);
+            logger->warn("Cannot install controller movement hook at {:x}", sites[i].rva);
             return;
         }
         installed[i] = std::move(*hook);
     }
     hooks_installed = std::move(installed);
-    logger->info("Controller hacking movement fix enabled");
+    if (fix_hacking) logger->info("Controller hacking movement fix enabled");
+    if (walking.enabled)
+        logger->info("Controller movement: {}% dead zone, exponent {}", walking.percent, walking.exponent);
 }
