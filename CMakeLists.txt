@@ -33,6 +33,7 @@ add_library(${PROJECT_NAME} SHARED src/dllmain.cpp src/logger.cpp src/hooks/intr
     src/hooks/movement.cpp
     src/hooks/hacking.cpp
     src/hooks/steering.cpp
+    src/hooks/driving_fov.cpp
     src/hooks/ultrawide.cpp
     src/hooks/anisotropic_filtering.cpp
     src/hooks/flip_model.cpp
@@ -89,6 +90,10 @@ if(WD2_ENGINE)
     target_include_directories(movement-check PRIVATE src)
     set_target_properties(movement-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
     add_test(NAME movement-policy COMMAND movement-check)
+    add_executable(driving-fov-check tools/driving-fov-check.cpp)
+    target_include_directories(driving-fov-check PRIVATE src)
+    set_target_properties(driving-fov-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
+    add_test(NAME driving-fov-policy COMMAND driving-fov-check)
     add_executable(triggers-check tools/triggers-check.cpp)
     target_include_directories(triggers-check PRIVATE src)
     set_target_properties(triggers-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
@@ -120,6 +125,7 @@ if(WD2_ENGINE)
                           hacking-only hacking-mismatch
                           walking-only walking-mismatch walking-invalid
                           camera-only camera-invalid camera-mismatch
+                          driving-fov-only driving-fov-mismatch
                           steering-only steering-mismatch steering-invalid
                           ultrawide-only ultrawide-mismatch
                           dlc-only

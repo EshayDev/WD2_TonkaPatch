@@ -26,6 +26,7 @@ int wmain(int argc, wchar_t **argv) {
     const bool shared_movement = hacking || walking;
     const bool camera = mode == L"camera-only" || mode == L"camera-invalid" || mode == L"camera-mismatch";
     const bool steering = mode.starts_with(L"steering-");
+    const bool driving_fov = mode == L"driving-fov-only" || mode == L"driving-fov-mismatch";
     const bool wide = mode.starts_with(L"ultrawide-");
     const bool background = mode.starts_with(L"background-");
     const bool triggers = mode.starts_with(L"triggers-");
@@ -46,7 +47,7 @@ int wmain(int argc, wchar_t **argv) {
     const bool dlss = mode == L"dlss-only" || mode == L"dlss-mismatch" || (fg && mode != L"fg-no-dlss");
     const bool protected_session = mode == L"protected" || mode == L"protected-late";
     if (mode != L"early" && mode != L"loaded" && mode != L"disabled" && mode != L"mismatch" &&
-        !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !shared_movement && !camera && !steering && !wide && !background && !triggers && !cpu && !dlc) {
+        !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !shared_movement && !camera && !steering && !driving_fov && !wide && !background && !triggers && !cpu && !dlc) {
         return 2;
     }
     const auto dir = fs::absolute(argv[0]).parent_path() / (argc == 5 ? L"launcher-present" : mode);
@@ -57,7 +58,9 @@ int wmain(int argc, wchar_t **argv) {
     std::ofstream(log_path) << "previous session";
     std::ofstream(dir / L"WD2_TonkaPatch.ini")
         << "[Logging]\nEnabled=" << (silent ? "false" : "true")
-        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || background || movement || shared_movement || camera || steering || wide || af || flip || reveal || dlss || triggers || cpu || dlc ? "false" : "true")
+        << "\n[Intro Skip]\nEnabled=" << (mode == L"disabled" || background || movement || shared_movement || camera || steering || driving_fov || wide || af || flip || reveal || dlss || triggers || cpu || dlc ? "false" : "true")
+        << (early_defaults ? "" : "\n[Driving FOV Fix]\nEnabled=")
+        << (early_defaults ? "" : driving_fov ? "true" : "false")
         << (early_defaults ? "" : "\n[Ultrawide Cutscenes]\nEnabled=")
         << (early_defaults ? "" : wide ? "true" : "false")
         << (dlc || protected_session ? "\n[Unlock DLC]\nEnabled=true\nSavePath=invalid-test-path" : "")
@@ -163,6 +166,9 @@ int wmain(int argc, wchar_t **argv) {
     }
     const bool mismatch = mode.ends_with(L"mismatch");
     const auto camera_site = ubi ? 0x8FAF77 : 0x52EB8A8;
+    const auto driving_fov_sites = ubi
+        ? std::array{0x8FBA26, plus ? 0xAA8E2B0 : 0x84D25D0, 0x18CB641, 0x18CB616}
+        : std::array{0x52EC39D, 0x5BFAA40, 0x66388A9, 0x663887E};
     const int steering_sites[] {hacking_sites.front() + 12, ubi ? 0x1DB1518 : 0x6B69491,
                                 ubi ? 0x1DC7045 : 0x6B7FBA7, ubi ? 0x1DCA52D : 0x6B83237};
     if (mismatch) {
@@ -175,6 +181,7 @@ int wmain(int argc, wchar_t **argv) {
         if (movement) test = base + strafe + 1;
         if (shared_movement) test = base + hacking_sites.back() + 2;
         if (camera) test = base + camera_site + 2;
+        if (driving_fov) test = base + driving_fov_sites.back() + 2;
         if (steering) test = base + steering_sites[3] + 2;
         if (wide) test = base + lens + 7;
         if (background) test = base + focus - 2;
@@ -234,6 +241,8 @@ int wmain(int argc, wchar_t **argv) {
     if ((base[strafe] == 0xE9) != (defaults || (movement && !mismatch))) return 24;
     const bool camera_active = defaults || (camera && !mismatch);
     if ((base[camera_site] == 0xE9) != camera_active) return 51;
+    for (auto site : driving_fov_sites)
+        if ((base[site] == 0xE9) != (defaults || (driving_fov && !mismatch))) return 54;
     for (auto site : hacking_sites) {
         const bool camera_pad = camera_active && site == hacking_sites.front();
         if ((base[site] == 0xE9) != (defaults || (shared_movement && !mismatch) || camera_pad)) return 44;

@@ -16,6 +16,7 @@
 #include "hooks/movement.hpp"
 #include "hooks/steering.hpp"
 #include "hooks/ultrawide.hpp"
+#include "hooks/driving_fov.hpp"
 #include "hooks/flickering.hpp"
 #include "hooks/flip_model.hpp"
 #include "hooks/proxy_present.hpp"
@@ -39,6 +40,7 @@ namespace {
     hooks::ControllerCamera camera {};
     hooks::Steering steering {};
     bool ultrawide {};
+    bool driving_fov {};
     bool fix_flickering {};
     bool force_af {};
     bool flip_model {};
@@ -262,6 +264,7 @@ namespace {
             hooks::install_controller_input(engine, walking, fix_hacking, camera);
         if (steering.enabled) hooks::install_steering(engine, steering);
         if (ultrawide) hooks::install_ultrawide(engine);
+        if (driving_fov) hooks::install_driving_fov(engine);
         if (proxy_present::enabled && (!dlss_enabled || !flip_model)) {
             log::get()->warn("Frame Generation requires Flip Model and a working DLSS or DLAA mode");
             proxy_present::enabled = false;
@@ -377,6 +380,7 @@ namespace {
         GetPrivateProfileStringW(L"Controller Camera", L"DeadZone", L"10", zone, _countof(zone), path);
         camera.percent = hooks::stick::parse(zone);
         ultrawide = enabled(path, L"Ultrawide Cutscenes");
+        driving_fov = enabled(path, L"Driving FOV Fix");
         fix_flickering = enabled(path, L"Flickering Fix");
         force_af = enabled(path, L"Anisotropic Filtering");
         flip_model = enabled(path, L"Flip Model");
