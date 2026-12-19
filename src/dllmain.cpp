@@ -41,6 +41,7 @@ namespace {
     hooks::Steering steering {};
     bool ultrawide {};
     bool driving_fov {};
+    hooks::AutoCenter auto_center {};
     bool fix_flickering {};
     bool force_af {};
     bool flip_model {};
@@ -264,7 +265,8 @@ namespace {
             hooks::install_controller_input(engine, walking, fix_hacking, camera);
         if (steering.enabled) hooks::install_steering(engine, steering);
         if (ultrawide) hooks::install_ultrawide(engine);
-        if (driving_fov) hooks::install_driving_fov(engine);
+        if (driving_fov || auto_center.on_foot || auto_center.driving)
+            hooks::install_camera_context(engine, driving_fov, auto_center);
         if (proxy_present::enabled && (!dlss_enabled || !flip_model)) {
             log::get()->warn("Frame Generation requires Flip Model and a working DLSS or DLAA mode");
             proxy_present::enabled = false;
@@ -381,6 +383,8 @@ namespace {
         camera.percent = hooks::stick::parse(zone);
         ultrawide = enabled(path, L"Ultrawide Cutscenes");
         driving_fov = enabled(path, L"Driving FOV Fix");
+        auto_center.on_foot = enabled(path, L"Disable Camera Auto-Centering", L"OnFoot");
+        auto_center.driving = enabled(path, L"Disable Camera Auto-Centering", L"Driving", L"false");
         fix_flickering = enabled(path, L"Flickering Fix");
         force_af = enabled(path, L"Anisotropic Filtering");
         flip_model = enabled(path, L"Flip Model");

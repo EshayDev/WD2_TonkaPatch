@@ -12,6 +12,7 @@
 - Adjust the controller steering dead zone and optionally use a linear response.
 - Restore impulse trigger rumble on Xbox controllers.
 - Allow the FOV slider to affect all driving cameras.
+- Disable camera auto-centering separately on foot and while driving.
 - Remove pillarboxing from in-engine cutscenes on ultrawide displays.
 - Fix flickering lighting and shadows on modern GPUs.
 - Apply 16x anisotropic filtering to material textures at every texture quality setting.

@@ -126,6 +126,7 @@ if(WD2_ENGINE)
                           walking-only walking-mismatch walking-invalid
                           camera-only camera-invalid camera-mismatch
                           driving-fov-only driving-fov-mismatch
+                          center-only center-mismatch
                           steering-only steering-mismatch steering-invalid
                           ultrawide-only ultrawide-mismatch
                           dlc-only

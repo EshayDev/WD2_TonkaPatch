@@ -5,7 +5,17 @@
 #include <numbers>
 
 namespace hooks {
-    void install_driving_fov(HMODULE engine) noexcept;
+    struct AutoCenter {
+        bool on_foot, driving;
+
+        constexpr bool disabled(unsigned mode) const noexcept {
+            // Normal and sprint, or normal and classic chase cameras only.
+            return (on_foot && (mode == 0x02 || mode == 0x04)) ||
+                   (driving && (mode == 0x08 || mode == 0x21));
+        }
+    };
+
+    void install_camera_context(HMODULE engine, bool fov, AutoCenter center) noexcept;
 
     namespace driving_fov {
         constexpr unsigned chase = 0x08, interior = 0x43, no_request = 0x6E;
