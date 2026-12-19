@@ -36,6 +36,7 @@ namespace {
     bool fix_movement {};
     bool fix_hacking {};
     hooks::ControllerMovement walking {};
+    hooks::ControllerCamera camera {};
     hooks::Steering steering {};
     bool ultrawide {};
     bool fix_flickering {};
@@ -257,7 +258,8 @@ namespace {
         if (background_play) hooks::install_background_play(engine);
         if (trigger_strength > 0) hooks::install_impulse_triggers(engine, trigger_strength);
         if (fix_movement) hooks::install_movement(engine);
-        if (fix_hacking || walking.enabled) hooks::install_controller_movement(engine, walking, fix_hacking);
+        if (fix_hacking || walking.enabled || camera.enabled)
+            hooks::install_controller_input(engine, walking, fix_hacking, camera);
         if (steering.enabled) hooks::install_steering(engine, steering);
         if (ultrawide) hooks::install_ultrawide(engine);
         if (proxy_present::enabled && (!dlss_enabled || !flip_model)) {
@@ -371,6 +373,9 @@ namespace {
         walking.percent = hooks::stick::parse(zone);
         GetPrivateProfileStringW(L"Controller Movement", L"ResponseExponent", L"4", zone, _countof(zone), path);
         walking.exponent = hooks::ControllerMovement::parse_exponent(zone);
+        camera.enabled = enabled(path, L"Controller Camera");
+        GetPrivateProfileStringW(L"Controller Camera", L"DeadZone", L"10", zone, _countof(zone), path);
+        camera.percent = hooks::stick::parse(zone);
         ultrawide = enabled(path, L"Ultrawide Cutscenes");
         fix_flickering = enabled(path, L"Flickering Fix");
         force_af = enabled(path, L"Anisotropic Filtering");

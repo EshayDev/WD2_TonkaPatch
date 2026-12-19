@@ -3,6 +3,7 @@
 #include "hooks/movement.hpp"
 #include <initializer_list>
 #include <cmath>
+#include <algorithm>
 
 int main() {
     using namespace hooks::stick;
@@ -21,6 +22,23 @@ int main() {
         if (!matches(lx, std::abs(i) <= 7848 ? 0.f : x) ||
             matches(lx, 0.f) != (std::abs(i) <= 7848) ||
             (std::abs(x) <= .1f) != (std::abs(i) <= 3276)) return 21;
+    }
+    if (!Sample{8688,-8688,100}.current(0,0,110,8688) ||
+        Sample{8689,0,100}.current(0,0,110,8688)) return 24;
+    for (float zone : {0.f, .1f, .25f, .99f}) {
+        for (int i = -32768; i <= 32767; ++i) {
+            for (int j : {0, i, -1500}) {
+                Sample right{static_cast<short>(i), static_cast<short>(j), 100};
+                float pitch, yaw;
+                camera_input(right, zone, pitch, yaw);
+                const float x = normalize(right.x), y = normalize(right.y);
+                const float radius = std::hypot(x, y);
+                const float expected = std::clamp((radius-zone)/(1.f-zone), 0.f, 1.f);
+                const float actual = std::clamp((std::hypot(pitch,yaw)-.25f)/.75f, 0.f, 1.f);
+                if (!(std::abs(actual-expected) < .00002f) || pitch*y < 0 || yaw*x > 0 ||
+                    std::abs(pitch*x+yaw*y) > .000001f) return 25;
+            }
+        }
     }
     using namespace hooks::hacking;
     Pad pad;

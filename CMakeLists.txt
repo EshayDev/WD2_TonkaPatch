@@ -119,6 +119,7 @@ if(WD2_ENGINE)
     foreach(mode IN ITEMS movement-only movement-mismatch
                           hacking-only hacking-mismatch
                           walking-only walking-mismatch walking-invalid
+                          camera-only camera-invalid camera-mismatch
                           steering-only steering-mismatch steering-invalid
                           ultrawide-only ultrawide-mismatch
                           dlc-only

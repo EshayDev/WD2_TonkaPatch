@@ -18,17 +18,28 @@ namespace hooks::stick {
         return raw / (raw < 0 ? 32768.f : 32767.f);
     }
 
-    // The shared controller driver discards each axis through +/-7848.
-    inline bool matches(short raw, float event) {
-        return std::abs(int(raw)) <= 7848 ? event == 0.f : std::abs(event - normalize(raw)) < .001f;
+    // XInput discards each axis independently (7848 left, 8688 right).
+    inline bool matches(short raw, float event, int cutoff = 7848) {
+        return std::abs(int(raw)) <= cutoff ? event == 0.f : std::abs(event - normalize(raw)) < .001f;
     }
 
     struct Sample {
         short x {}, y {};
         std::int64_t time {};
 
-        bool current(float event_x, float event_y, std::int64_t now) const {
-            return time && now - time <= 50 && matches(x, event_x) && matches(y, event_y);
+        bool current(float event_x, float event_y, std::int64_t now, int cutoff = 7848) const {
+            return time && now - time <= 50 && matches(x, event_x, cutoff) && matches(y, event_y, cutoff);
         }
     };
+
+    // Encode the requested radius for the camera's existing 25% radial
+    // filter. Leave angular processing, sensitivity and zoom curves intact.
+    inline void camera_input(const Sample &pad, float zone, float &pitch, float &yaw) {
+        const float x = normalize(pad.x), y = normalize(pad.y);
+        const float radius = std::sqrt(x*x + y*y);
+        const float scale = radius <= zone ? 0.f : radius >= 1.f ? 1.f :
+                            (.25f + .75f * (radius - zone) / (1.f - zone)) / radius;
+        pitch = y * scale;
+        yaw = -x * scale;
+    }
 }

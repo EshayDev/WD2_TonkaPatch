@@ -16,5 +16,10 @@ namespace hooks {
         // The game raises the filtered magnitude to the fourth power.
         float filter_exponent() const { return exponent / 4.f; }
     };
-    void install_controller_movement(HMODULE engine, ControllerMovement settings, bool hacking_fix) noexcept;
+    struct ControllerCamera {
+        bool enabled {};
+        unsigned percent {10};
+    };
+    void install_controller_input(HMODULE engine, ControllerMovement settings, bool hacking_fix,
+                                  ControllerCamera camera) noexcept;
 }

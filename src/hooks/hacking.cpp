@@ -16,13 +16,16 @@ namespace {
     using namespace hooks::hacking;
     using safetyhook::Context;
     using safetyhook::MidHook;
-    std::array<MidHook, 7> hooks_installed;
+    MidHook poll_hook, camera_hook;
+    std::array<MidHook, 6> movement_hooks;
     std::mutex guard;
     Pad pad;
     hooks::ControllerMovement walking;
     hooks::StickFilter filter;
     bool fix_hacking {};
     std::array<hooks::stick::Sample, XUSER_MAX_COUNT> sticks {};
+    std::array<hooks::stick::Sample, XUSER_MAX_COUNT> right_sticks {};
+    float camera_zone {};
     Step pending, standing;
     std::uintptr_t reset_owner {}, consumer {};
 
@@ -45,9 +48,27 @@ namespace {
         std::lock_guard lock(guard);
         const auto now = now_ms();
         sticks[slot] = {input.sThumbLX, input.sThumbLY, now};
+        right_sticks[slot] = {input.sThumbRX, input.sThumbRY, now};
         if (fix_hacking)
             pad.update(slot, (input.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0,
                        input.sThumbLX, input.sThumbLY, now);
+    }
+
+    void look(Context &ctx) {
+        // AL gates camera input. The mouse path (0xFC) bypasses the radial filter.
+        if (!(ctx.rax & 0xFF) || ctx.rdi != ctx.rbx + 0xD08 ||
+            read<std::uintptr_t>(ctx.rbx + 0x138) == 0xFC) return;
+        auto &pitch = *reinterpret_cast<float *>(ctx.rdi);
+        auto &yaw = *reinterpret_cast<float *>(ctx.rdi + 8);
+        std::lock_guard lock(guard);
+        const auto now = now_ms();
+        const hooks::stick::Sample *source = nullptr;
+        for (const auto &sample : right_sticks) {
+            if (!sample.current(-yaw, pitch, now, 8688)) continue;
+            if (source) return;
+            source = &sample;
+        }
+        if (source) hooks::stick::camera_input(*source, camera_zone, pitch, yaw);
     }
 
     // Distinguish the transient input reset from a real movement event
@@ -124,7 +145,8 @@ namespace {
     }
 }
 
-void hooks::install_controller_movement(HMODULE engine, ControllerMovement settings, bool hacking_fix) noexcept {
+void hooks::install_controller_input(HMODULE engine, ControllerMovement settings, bool hacking_fix,
+                                     ControllerCamera camera) noexcept {
     auto logger = log::get("hooks.controller");
     if (!win32::supported_engine(engine)) {
         logger->warn("Unsupported build. Keeping original controller movement.");
@@ -136,16 +158,18 @@ void hooks::install_controller_movement(HMODULE engine, ControllerMovement setti
     if (walking.enabled && !filter.init(engine)) {
         logger->warn("Movement helper signature mismatch at {:x}", filter.mismatch_rva());
         walking.enabled = false;
-        if (!fix_hacking) return;
+        if (!fix_hacking && !camera.enabled) return;
     }
     struct Site {
         int rva;
         void (*callback)(Context &);
         std::array<unsigned char, 16> signature;
     };
+    const Site pad_site {win32::plus(engine) ? 0xD90938C : ubi ? 0xB0AE14C : 0x68D98EC, poll,
+                         {0x8B,7,0xC7,0x83,0x6C,3,0,0,0x2C,1,0,0,0x39,0x83,0x80,1}};
+    const Site camera_site {ubi ? 0x8FAF77 : 0x52EB8A8, look,
+                            {0x48,0x81,0xBB,0x38,1,0,0,0xFC,0,0,0,0xF3,0x0F,0x11,0x83,0x34}};
     const Site sites[] {
-        {win32::plus(engine) ? 0xD90938C : ubi ? 0xB0AE14C : 0x68D98EC, poll,
-         {0x8B,7,0xC7,0x83,0x6C,3,0,0,0x2C,1,0,0,0x39,0x83,0x80,1}},
         {ubi ? 0xF626CA : 0x5C4CC6B, reset,
          {0xF3,0x0F,0x11,0x80,0xB4,7,0,0,0xF3,0x0F,0x11,0x88,0xB8,7,0,0}},
         {ubi ? 0xF66A0F : 0x5C51157, clear,
@@ -160,24 +184,36 @@ void hooks::install_controller_movement(HMODULE engine, ControllerMovement setti
          {0xF3,0x0F,0x11,0x4D,0xB0,0xF3,0x0F,0x11,0x45,0xB4,0x38,0x9F,0xF9,5,0,0}},
     };
     auto *base = reinterpret_cast<unsigned char *>(engine);
-    for (const auto &site : sites) {
+    const auto install = [&](const Site &site, MidHook &target) {
         if (!win32::readable(base + site.rva, site.signature.size()) ||
             std::memcmp(base + site.rva, site.signature.data(), site.signature.size())) {
-            logger->warn("Controller movement signature mismatch at {:x}", site.rva);
-            return;
+            logger->warn("Controller signature mismatch at {:x}", site.rva);
+            return false;
         }
-    }
-    // The only hook that can change input is installed last.
-    std::array<MidHook, std::size(sites)> installed;
-    for (size_t i = 0; i < installed.size(); ++i) {
-        auto hook = MidHook::create(base + sites[i].rva, sites[i].callback);
+        auto hook = MidHook::create(base + site.rva, site.callback);
         if (!hook) {
-            logger->warn("Cannot install controller movement hook at {:x}", sites[i].rva);
-            return;
+            logger->warn("Cannot install controller hook at {:x}", site.rva);
+            return false;
         }
-        installed[i] = std::move(*hook);
+        target = std::move(*hook);
+        return true;
+    };
+    // Keep the shared poll only if at least one independent consumer succeeded.
+    MidHook polling;
+    if (!install(pad_site, polling)) return;
+    if (camera.enabled) {
+        camera_zone = camera.percent / 100.f;
+        if (install(camera_site, camera_hook)) {
+            poll_hook = std::move(polling);
+            logger->info("Controller camera: {}% dead zone", camera.percent);
+        }
     }
-    hooks_installed = std::move(installed);
+    if (!fix_hacking && !walking.enabled) return;
+    std::array<MidHook, std::size(sites)> installed;
+    for (size_t i = 0; i < installed.size(); ++i)
+        if (!install(sites[i], installed[i])) return;
+    movement_hooks = std::move(installed);
+    if (polling) poll_hook = std::move(polling);
     if (fix_hacking) logger->info("Controller hacking movement fix enabled");
     if (walking.enabled)
         logger->info("Controller movement: {}% dead zone, exponent {}", walking.percent, walking.exponent);
