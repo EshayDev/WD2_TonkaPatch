@@ -28,7 +28,8 @@ int wmain(int argc, wchar_t **argv) {
     const bool steering = mode.starts_with(L"steering-");
     const bool driving_fov = mode == L"driving-fov-only" || mode == L"driving-fov-mismatch";
     const bool center = mode == L"center-only" || mode == L"center-mismatch";
-    const bool driving_camera = driving_fov || center;
+    const bool pacing = mode == L"pacing-only" || mode == L"pacing-mismatch" || mode == L"pacing-invalid";
+    const bool driving_camera = driving_fov || center || pacing;
     const bool wide = mode.starts_with(L"ultrawide-");
     const bool background = mode.starts_with(L"background-");
     const bool triggers = mode.starts_with(L"triggers-");
@@ -65,6 +66,9 @@ int wmain(int argc, wchar_t **argv) {
         << (early_defaults ? "" : driving_fov || mode == L"center-mismatch" ? "true" : "false")
         << (early_defaults ? "" : "\n[Disable Camera Auto-Centering]\nOnFoot=false\nDriving=")
         << (early_defaults ? "" : center ? "true" : "false")
+        << (early_defaults ? "" : "\n[Texture Streaming]\nEnabled=")
+        << (early_defaults ? "" : pacing ? "true" : "false")
+        << (mode == L"pacing-only" ? "\nBatchLimit=5" : mode == L"pacing-invalid" ? "\nBatchLimit=6" : "")
         << (early_defaults ? "" : "\n[Ultrawide Cutscenes]\nEnabled=")
         << (early_defaults ? "" : wide ? "true" : "false")
         << (dlc || protected_session ? "\n[Unlock DLC]\nEnabled=true\nSavePath=invalid-test-path" : "")
@@ -174,6 +178,11 @@ int wmain(int argc, wchar_t **argv) {
     const auto driving_fov_sites = ubi
         ? std::array{0x8FBA26, plus ? 0xAA8E2B0 : 0x84D25D0, 0x18CB641, 0x18CB616}
         : std::array{0x52EC39D, 0x5BFAA40, 0x66388A9, 0x663887E};
+    // Item begin/end, callback begin, phase A begin/end.
+    const auto pacing_sites = ubi
+        ? (plus ? std::array{0xD769B9C, 0xD769BA1, 0xD767D10, 0xD7C062A, 0xD7C062F}
+                : std::array{0xAF3E39C, 0xAF3E3A1, 0xAF3C3E0, 0xAF8BF3A, 0xAF8BF3F})
+        : std::array{0x689C044, 0x689C049, 0x689B7B0, 0x68A659A, 0x68A659F};
     const int steering_sites[] {hacking_sites.front() + 12, ubi ? 0x1DB1518 : 0x6B69491,
                                 ubi ? 0x1DC7045 : 0x6B7FBA7, ubi ? 0x1DCA52D : 0x6B83237};
     if (mismatch) {
@@ -188,6 +197,7 @@ int wmain(int argc, wchar_t **argv) {
         if (camera) test = base + camera_site + 2;
         if (driving_fov) test = base + driving_fov_sites.back() + 2;
         if (center) test = base + center_site + 2;
+        if (pacing) test = base + pacing_sites.back() + 2;
         if (steering) test = base + steering_sites[3] + 2;
         if (wide) test = base + lens + 7;
         if (background) test = base + focus - 2;
@@ -249,10 +259,14 @@ int wmain(int argc, wchar_t **argv) {
     if ((base[camera_site] == 0xE9) != camera_active) return 51;
     const bool fov_active = defaults || mode == L"driving-fov-only" || mode == L"center-mismatch";
     const bool center_active = defaults || mode == L"center-only";
+    const bool pacing_active = defaults || (pacing && !mismatch);
+    for (auto site : pacing_sites) {
+        if (site && (base[site] == 0xE9) != pacing_active) return 61;
+    }
     if ((base[center_site] == 0xE9) != center_active) return 56;
     for (size_t i = 0; i < driving_fov_sites.size(); ++i) {
         // Request and event hooks are shared. Only FOV needs the two lens hooks.
-        const bool expected = fov_active || (i < 2 && center_active);
+        const bool expected = fov_active || (i < 2 && (center_active || pacing_active));
         if ((base[driving_fov_sites[i]] == 0xE9) != expected) return 54;
     }
     for (auto site : hacking_sites) {
@@ -317,6 +331,8 @@ int wmain(int argc, wchar_t **argv) {
     if (defaults && !lines.contains("Disable camera auto-centering: on foot true, driving false")) return 57;
     if (mode == L"center-only" && !lines.contains("Disable camera auto-centering: on foot false, driving true")) return 58;
     if (lines.contains("Auto-centering signature mismatch") != (mode == L"center-mismatch")) return 59;
+    if (pacing_active && !lines.contains(mode == L"pacing-only" ? "Texture streaming batch limit: 5"
+                                                               : "Texture streaming batch limit: 2")) return 62;
     if ((defaults || mode == L"steering-invalid") && !lines.contains("Steering dead zone 10%, squared")) return 46;
     if (mode == L"steering-only" && !lines.contains("Steering dead zone 2%, linear")) return 47;
     if (dlc && !lines.contains("SavePath must be")) return 34;

@@ -15,7 +15,7 @@ namespace hooks {
         }
     };
 
-    void install_camera_context(HMODULE engine, bool fov, AutoCenter center) noexcept;
+    void install_camera_context(HMODULE engine, bool fov, AutoCenter center, unsigned batch_limit) noexcept;
 
     namespace driving_fov {
         constexpr unsigned chase = 0x08, interior = 0x43, no_request = 0x6E;

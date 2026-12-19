@@ -1,4 +1,5 @@
 #include "hooks/driving_fov.hpp"
+#include "hooks/texture_streaming.hpp"
 #include "logger.hpp"
 #include "win32/image.hpp"
 
@@ -50,7 +51,7 @@ namespace {
     }
 }
 
-void hooks::install_camera_context(HMODULE engine, bool fov, AutoCenter center) noexcept {
+void hooks::install_camera_context(HMODULE engine, bool fov, AutoCenter center, unsigned batch_limit) noexcept {
     auto logger = log::get("hooks.camera_context");
     if (!win32::supported_engine(engine)) return logger->warn("Unsupported build. Keeping original camera behavior.");
     const bool ubi = win32::ubisoft(engine);
@@ -60,7 +61,7 @@ void hooks::install_camera_context(HMODULE engine, bool fov, AutoCenter center) 
         void (*callback)(Context &);
         std::array<unsigned char, 16> bytes;
     };
-    // Both features track the same camera transitions. Install the horizontal
+    // All three features track the same camera transitions. Install the horizontal
     // hook after the vertical one so the two limits always change together.
     const Site sites[] {
         ubi ? Site{0x8FBA26, request, {0x41,0xBD,1,0,0,0,0x83,0xFE,0x6E,0x74,0x1F,0x84,0xC0,0x75,0x16,0x48}}
@@ -101,6 +102,7 @@ void hooks::install_camera_context(HMODULE engine, bool fov, AutoCenter center) 
     policy = center;
     if ((center.on_foot || center.driving) && install(4, "Auto-centering"))
         logger->info("Disable camera auto-centering: on foot {}, driving {}", center.on_foot, center.driving);
-    if (!pending[3] && !pending[4]) return;
+    const bool pacing = batch_limit && texture_streaming::install(engine, context, batch_limit);
+    if (!pending[3] && !pending[4] && !pacing) return;
     installed = std::move(pending);
 }

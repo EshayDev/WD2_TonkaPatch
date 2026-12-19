@@ -17,6 +17,7 @@
 #include "hooks/steering.hpp"
 #include "hooks/ultrawide.hpp"
 #include "hooks/driving_fov.hpp"
+#include "hooks/texture_streaming.hpp"
 #include "hooks/flickering.hpp"
 #include "hooks/flip_model.hpp"
 #include "hooks/proxy_present.hpp"
@@ -41,6 +42,7 @@ namespace {
     hooks::Steering steering {};
     bool ultrawide {};
     bool driving_fov {};
+    unsigned texture_batch_limit {};
     hooks::AutoCenter auto_center {};
     bool fix_flickering {};
     bool force_af {};
@@ -265,8 +267,8 @@ namespace {
             hooks::install_controller_input(engine, walking, fix_hacking, camera);
         if (steering.enabled) hooks::install_steering(engine, steering);
         if (ultrawide) hooks::install_ultrawide(engine);
-        if (driving_fov || auto_center.on_foot || auto_center.driving)
-            hooks::install_camera_context(engine, driving_fov, auto_center);
+        if (driving_fov || auto_center.on_foot || auto_center.driving || texture_batch_limit)
+            hooks::install_camera_context(engine, driving_fov, auto_center, texture_batch_limit);
         if (proxy_present::enabled && (!dlss_enabled || !flip_model)) {
             log::get()->warn("Frame Generation requires Flip Model and a working DLSS or DLAA mode");
             proxy_present::enabled = false;
@@ -383,6 +385,11 @@ namespace {
         camera.percent = hooks::stick::parse(zone);
         ultrawide = enabled(path, L"Ultrawide Cutscenes");
         driving_fov = enabled(path, L"Driving FOV Fix");
+        if (enabled(path, L"Texture Streaming")) {
+            wchar_t limit[16];
+            GetPrivateProfileStringW(L"Texture Streaming", L"BatchLimit", L"2", limit, _countof(limit), path);
+            texture_batch_limit = hooks::texture_streaming::parse(limit);
+        }
         auto_center.on_foot = enabled(path, L"Disable Camera Auto-Centering", L"OnFoot");
         auto_center.driving = enabled(path, L"Disable Camera Auto-Centering", L"Driving", L"false");
         fix_flickering = enabled(path, L"Flickering Fix");
