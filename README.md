@@ -4,7 +4,7 @@
 
 - Skip the startup videos and epilepsy warning.
 - Keep the game running when it loses focus.
-- Limit CPU affinity to prevent crashes on processors with more than 16 threads.
+- Limit CPU affinity to prevent crashes on processors with 16 or more threads.
 - Reduce driving stutter by spreading large texture loads across frames.
 - Fix sideways sliding when strafing above 60 FPS.
 - Prevent sudden stops when hacking while running forward with a controller.
@@ -25,13 +25,13 @@
 
 ## Installation & Config
 
-Place `WD2_TonkaPatch.asi`, `WD2_TonkaPatch.ini`, `nvngx_dlss.dll` and the `streamline` folder beside the copy of `WatchDogs2.exe` that runs the game. Use `bin` for Steam and Ubisoft Connect, or `bin_plus` for Ubisoft+.
+Place `WD2_TonkaPatch.asi`, `WD2_TonkaPatch.ini` and the included DLLs beside the game's executable.
 
-Configure the INI before launching the game with Easy Anti-Cheat disabled.
+Configure settings in `WD2_TonkaPatch.ini`.
 
 ## Building
 
-Use Visual Studio 2026 with ClangCL, the Windows SDK, CMake 3.28 or newer, and Git.
+Use Visual Studio 2026 with ClangCL, the Windows SDK, CMake 4.2 or newer, and Git.
 
 ```powershell
 cmake --preset windows-x64-release
@@ -39,6 +39,7 @@ cmake --build --preset windows-x64-release
 ```
 
 ## Acknowledgements
+
 - [PlayDay](https://github.com/playday3008) for [PatchFix](https://github.com/playday3008/PatchFix).
 - [Deepo](https://github.com/Deepo) for [WD2SkyFix](https://github.com/Deepo/WD2SkyFix).
 - [RoseTheFlower](https://github.com/RoseTheFlower) for [WD2UltrawideRose](https://github.com/RoseTheFlower/UltrawideIndex).
