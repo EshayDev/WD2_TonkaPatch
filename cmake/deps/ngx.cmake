@@ -1,6 +1,6 @@
 include_guard(GLOBAL)
 
-# NVIDIA DLSS SDK (NGX), pinned to a release tag and checked by hash. Only the
+# NVIDIA DLSS SDK (NGX), pinned to a release commit and checked by hash. Only the
 # headers, the static loader library and the DLSS runtime DLL are fetched; the
 # whole repository is several hundred MB of samples and docs.
 #
@@ -8,7 +8,7 @@ include_guard(GLOBAL)
 # not an open-source license, and must stay that way: it is downloaded at
 # configure time rather than vendored into this repository.
 set(DLSS_SDK_TAG "v310.9.16")
-set(DLSS_SDK_URL "https://raw.githubusercontent.com/NVIDIA/DLSS/${DLSS_SDK_TAG}")
+set(DLSS_SDK_URL "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689")
 set(DLSS_SDK_DIR "${CMAKE_BINARY_DIR}/_deps/dlss-${DLSS_SDK_TAG}")
 
 set(DLSS_SDK_FILES
@@ -24,29 +24,7 @@ set(DLSS_SDK_FILES
     "lib/Windows_x86_64/rel/nvngx_dlss.dll|d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"
 )
 
-foreach(entry IN LISTS DLSS_SDK_FILES)
-    string(REPLACE "|" ";" parts "${entry}")
-    list(GET parts 0 rel_path)
-    list(GET parts 1 sha256)
-    set(dest "${DLSS_SDK_DIR}/${rel_path}")
-    if(EXISTS "${dest}")
-        file(SHA256 "${dest}" have)
-        if(have STREQUAL sha256)
-            continue()
-        endif()
-    endif()
-    message(STATUS "DLSS SDK: downloading ${rel_path}")
-    file(DOWNLOAD "${DLSS_SDK_URL}/${rel_path}" "${dest}"
-        EXPECTED_HASH SHA256=${sha256}
-        TLS_VERIFY ON
-        STATUS dl_status
-    )
-    list(GET dl_status 0 dl_code)
-    if(NOT dl_code EQUAL 0)
-        list(GET dl_status 1 dl_msg)
-        message(FATAL_ERROR "DLSS SDK: failed to download ${rel_path}: ${dl_msg}")
-    endif()
-endforeach()
+download_sdk("${DLSS_SDK_URL}" "${DLSS_SDK_DIR}" ${DLSS_SDK_FILES})
 
 # nvsdk_ngx_s.lib requires the static release CRT in all configurations.
 add_library(NGX::SDK STATIC IMPORTED GLOBAL)

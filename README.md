@@ -18,8 +18,9 @@
 - Fix flickering lighting and shadows on modern GPUs.
 - Apply 16x anisotropic filtering to material textures at every texture quality setting.
 - Enable flip-model borderless presentation for VRR and uncapped framerates.
-- Add NVIDIA DLSS support for upscaling or DLAA for native-resolution anti-aliasing.
-- Enable NVIDIA DLSS Frame Generation on supported RTX GPUs.
+- Upscale or apply native resolution anti-aliasing with NVIDIA DLSS, AMD FSR or Intel XeSS.
+- Generate additional frames with NVIDIA DLSS, AMD FSR or Intel XeSS Frame Generation.
+- Reduce input latency during frame generation with NVIDIA Reflex, AMD Anti-Lag 2 or Intel XeLL.
 - Unlock all ULC and DLC for offline profiles.
 - Reveal selected collectible categories on the map.
 
@@ -36,6 +37,7 @@ Use Visual Studio 2026 with ClangCL, the Windows SDK, CMake 4.2 or newer, and Gi
 ```powershell
 cmake --preset windows-x64-release
 cmake --build --preset windows-x64-release
+cmake --install build/x64 --config Release --prefix build/install
 ```
 
 ## Acknowledgements
@@ -48,6 +50,8 @@ cmake --build --preset windows-x64-release
 - [みる97](https://github.com/mlleemiles) for [Native Flickering Fix](https://discord.com/channels/345656208411328514/345660025290620929/1573466815953113160).
 - [0xOFF](https://www.nexusmods.com/profile/0xOFF) for [Collectibles Reveal](https://www.nexusmods.com/watchdogs2/mods/393).
 - [NVIDIA](https://github.com/NVIDIA) for the [DLSS SDK](https://github.com/NVIDIA/DLSS) and [Streamline](https://github.com/NVIDIA-RTX/Streamline).
+- [AMD](https://github.com/GPUOpen-LibrariesAndSDKs) for the [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and [Anti-Lag 2 SDK](https://github.com/GPUOpen-LibrariesAndSDKs/AntiLag2-SDK).
+- [Intel](https://github.com/intel) for the [XeSS SDK](https://github.com/intel/xess).
 - [ThirteenAG](https://github.com/ThirteenAG) for [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) and [Hooking.Patterns](https://github.com/ThirteenAG/Hooking.Patterns).
 - [cursey](https://github.com/cursey) for [safetyhook](https://github.com/cursey/safetyhook).
 - [metayeti](https://github.com/metayeti) for [mINI](https://github.com/metayeti/mINI).

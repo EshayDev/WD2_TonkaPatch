@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(WD2_TonkaPatch VERSION 0.3.0 LANGUAGES CXX RC)
+project(WD2_TonkaPatch VERSION 0.4.0 LANGUAGES CXX RC)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "WD2_TonkaPatch requires Windows x64")
@@ -19,11 +19,16 @@ option(TONKAPATCH_WERROR "Treat warnings as errors" OFF)
 include(cmake/deps/safetyhook.cmake)
 include(cmake/deps/Hooking.Patterns.cmake)
 include(cmake/deps/spdlog.cmake)
+include(cmake/deps/download.cmake)
 include(cmake/deps/ngx.cmake)
 include(cmake/deps/streamline.cmake)
+include(cmake/deps/fidelityfx.cmake)
+include(cmake/deps/antilag.cmake)
+include(cmake/deps/loader.cmake)
 
 set(PLUGIN_NAME "${PROJECT_NAME}")
 configure_file(src/resources/version.rc.in generated/version.rc @ONLY)
+configure_file(cmake/notices.rc.in generated/notices.rc @ONLY)
 add_library(${PROJECT_NAME} SHARED src/dllmain.cpp src/logger.cpp src/hooks/intro_skip.cpp
     src/dlc/merge.cpp src/dlc/profile.cpp
     src/hooks/flickering.cpp
@@ -40,10 +45,16 @@ add_library(${PROJECT_NAME} SHARED src/dllmain.cpp src/logger.cpp src/hooks/intr
     src/hooks/flip_model.cpp
     src/hooks/proxy_present.cpp
     src/hooks/streamline_fg.cpp
+    src/hooks/antilag.cpp
+    src/hooks/fsr_fg.cpp
+    src/hooks/xess_fg.cpp
+    src/hooks/fsr_sr.cpp
+    src/hooks/xess_sr.cpp
     src/hooks/dlss_backend.cpp
     src/hooks/dlss_camera.cpp
     src/hooks/dlss.cpp
     src/hooks/collectibles.cpp
+    "${CMAKE_BINARY_DIR}/generated/notices.rc"
     "${CMAKE_BINARY_DIR}/generated/version.rc")
 set_target_properties(${PROJECT_NAME} PROPERTIES PREFIX "" SUFFIX ".asi")
 target_include_directories(${PROJECT_NAME} PRIVATE src)
@@ -53,18 +64,27 @@ target_compile_options(${PROJECT_NAME} PRIVATE /W4 $<$<BOOL:${TONKAPATCH_WERROR}
     $<$<CONFIG:Release>:/Z7>)
 target_link_options(${PROJECT_NAME} PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
 target_link_libraries(${PROJECT_NAME} PRIVATE safetyhook HookingPatterns spdlog::spdlog_header_only NGX::SDK d3dcompiler)
-target_link_libraries(${PROJECT_NAME} PRIVATE Streamline::Headers dxgi runtimeobject)
+include(cmake/deps/xess.cmake)
+target_link_libraries(${PROJECT_NAME} PRIVATE Streamline::Headers FidelityFX::Headers AntiLag2::Headers
+    dxgi dxguid runtimeobject wintrust crypt32)
 
+set(player_files "${CMAKE_CURRENT_SOURCE_DIR}/${PROJECT_NAME}.ini" "${DLSS_RUNTIME_DLL}" "${FFX_RUNTIME_DLL}"
+    "${XESS_DIR}/bin/libxess.dll" "${XESS_DIR}/bin/libxess_fg.dll" "${XESS_DIR}/bin/libxell.dll")
 add_custom_target(stage_ini ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${PROJECT_NAME}>/streamline"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${STREAMLINE_RUNTIME}
         "$<TARGET_FILE_DIR:${PROJECT_NAME}>/streamline"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DLSS_RUNTIME_DLL}"
-        "$<TARGET_FILE_DIR:${PROJECT_NAME}>/nvngx_dlss.dll"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/${PROJECT_NAME}.ini"
-        "$<TARGET_FILE_DIR:${PROJECT_NAME}>/${PROJECT_NAME}.ini"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${player_files} "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ASI_LOADER}" "$<TARGET_FILE_DIR:${PROJECT_NAME}>/winmm.dll"
     DEPENDS ${PROJECT_NAME} VERBATIM)
+
+install(FILES "$<TARGET_FILE:${PROJECT_NAME}>" ${player_files} DESTINATION .)
+install(FILES "${ASI_LOADER}" DESTINATION . RENAME winmm.dll)
+install(FILES ${STREAMLINE_RUNTIME} DESTINATION streamline)
+set(CPACK_GENERATOR ZIP)
+set(CPACK_PACKAGE_FILE_NAME "${PROJECT_NAME}")
+set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY OFF)
+include(CPack)
 
 set(WD2_ENGINE "" CACHE FILEPATH "Optional Disrupt_64.dll for offline startup tests")
 set(WD2_SKY_DIR "" CACHE PATH "Optional directory with stock h2a.dxbc and h3f.dxbc")
@@ -121,6 +141,7 @@ if(WD2_ENGINE)
         COMMAND ${CMAKE_COMMAND} -E make_directory "${local_bin}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:startup-check>" "${local_bin}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DLSS_RUNTIME_DLL}" "${local_bin}/nvngx_dlss.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FFX_RUNTIME_DLL}" "${XESS_DIR}/bin/libxess.dll" "${local_bin}"
         DEPENDS startup-check ${PROJECT_NAME} VERBATIM)
     foreach(mode IN ITEMS early loaded disabled mismatch silent)
         add_test(NAME intro-${mode} COMMAND "${local_bin}/WatchDogs2.exe"
@@ -140,7 +161,9 @@ if(WD2_ENGINE)
                           cpu-only cpu-delay cpu-invalid cpu-sparse cpu-small
                           triggers-only triggers-mismatch triggers-zero
                           af-only af-mismatch flip-only flip-mismatch collectibles-only gnomes-only
-                          dlss-only dlss-mismatch fg fg-mismatch fg-no-flip fg-no-dlss)
+                          dlss-only dlss-mismatch fg fg-mismatch fg-no-flip fg-no-dlss
+                          sr-custom sr-invalid sr-min sr-rounded sr-below sr-above sr-native sr-decimal
+                          sr-fsr sr-xess sr-mixed fg-native)
         add_test(NAME ${mode} COMMAND "${local_bin}/WatchDogs2.exe"
             "$<TARGET_FILE:${PROJECT_NAME}>" "${WD2_ENGINE}" ${mode})
     endforeach()

@@ -1,4 +1,5 @@
 #include "hooks/dlss_camera.hpp"
+#include "hooks/dlss.hpp"
 #include "hooks/proxy_present.hpp"
 #include <mutex>
 
@@ -27,6 +28,8 @@ namespace {
     static_assert(std::atomic<Jitter>::is_always_lock_free);
 
     float    scaling_factor = 1;
+    std::atomic<bool> native_fallback {};
+    std::atomic<bool> filtering {};
     unsigned phases         = 8;
 
     template<class T>
@@ -46,7 +49,7 @@ namespace {
     // xmm0 holds OutputScalingFactor, the reciprocal of the menu's Pixel Density.
     // Replacing the value here leaves the player's saved setting alone.
     void set_density(Context &ctx) {
-        ctx.xmm0.f32[0] = scaling_factor;
+        if (!filtering.load()) ctx.xmm0.f32[0] = native_fallback.load() ? 1.f : scaling_factor;
     }
 
     // About to build the scene camera. The UI camera is built earlier and stays
@@ -65,10 +68,12 @@ namespace {
         const float width = at<float>(ctx.r8, 0), height = at<float>(ctx.r8, 4);
         const bool  orthographic = at<int>(ctx.rbp, -0x58) != 0;
         const bool  temporal_filtering = at<bool>(ctx.rbp, 0x948);
+        if (!orthographic && filtering.exchange(temporal_filtering) != temporal_filtering && temporal_filtering)
+            log::get()->warn("Temporal Filtering is enabled. Leaving resolution and jitter to the game.");
         cut.store(at<unsigned>(ctx.rsi, 0x1598) == 0);
         if (orthographic || temporal_filtering || !(width > 0) || !(height > 0)) {
             published.store({});
-            if (proxy_present::wants_inputs()) {
+            if (proxy_present::wants_inputs() || hooks::dlss::method == hooks::dlss::Method::fsr) {
                 std::scoped_lock lock(view_lock);
                 view = {};
             }
@@ -78,8 +83,8 @@ namespace {
         const unsigned index = at<unsigned>(ctx.rsi, 0x1570) % phases + 1;
         const Jitter   jitter {halton(index, 2) - 0.5f, halton(index, 3) - 0.5f};
         published.store(jitter);
-        main_view = proxy_present::wants_inputs();
-        if (!resolving.load()) return;
+        main_view = proxy_present::wants_inputs() || hooks::dlss::method == hooks::dlss::Method::fsr;
+        if (!resolving.load() || hooks::dlss::method == hooks::dlss::Method::off || native_fallback.load()) return;
         // The camera takes fractions of the viewport, with +y up.
         at<float>(ctx.rdx, 0x404) = jitter.x / width;
         at<float>(ctx.rdx, 0x408) = -jitter.y / height;
@@ -118,6 +123,11 @@ Jitter hooks::dlss_camera::current() noexcept {
 
 void hooks::dlss_camera::set_resolving(bool active) noexcept {
     resolving.store(active);
+}
+
+void hooks::dlss_camera::set_native(bool fallback) noexcept {
+    native_fallback.store(fallback);
+    resolving.store(false);
 }
 
 bool hooks::dlss_camera::camera_cut() noexcept {
@@ -188,7 +198,7 @@ bool hooks::dlss_camera::install(HMODULE engine, float ratio) noexcept {
     }
     density_hook = std::move(*scale);
     camera_hook  = std::move(*jitter);
-    if (proxy_present::enabled) {
+    if (proxy_present::enabled || dlss::method == dlss::Method::fsr) {
         auto capture = MidHook::create(base + history_site, &capture_view);
         if (capture) view_hook = std::move(*capture);
         else {

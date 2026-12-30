@@ -18,6 +18,7 @@ namespace hooks::dlss_camera {
     // Zero means the main view was left unjittered.
     Jitter current() noexcept;
     void set_resolving(bool active) noexcept;
+    void set_native(bool fallback) noexcept;
     bool camera_cut() noexcept;
     struct View {
         std::array<float, 16> matrix {};

@@ -44,10 +44,11 @@ int wmain(int argc, wchar_t **argv) {
     const bool silent = mode == L"silent";
     const bool dlc = mode == L"dlc-only";
     const bool af = mode == L"af-only" || mode == L"af-mismatch";
-    const bool fg = mode == L"fg" || mode == L"fg-mismatch" || mode == L"fg-no-flip" || mode == L"fg-no-dlss";
+    const bool modern_fg = mode == L"fg-native" || mode == L"sr-mixed";
+    const bool fg = modern_fg || mode == L"fg" || mode == L"fg-mismatch" || mode == L"fg-no-flip" || mode == L"fg-no-dlss";
     const bool flip = mode == L"flip-only" || mode == L"flip-mismatch" || (fg && mode != L"fg-no-flip");
     const bool reveal = mode == L"collectibles-only" || mode == L"gnomes-only";
-    const bool dlss = mode == L"dlss-only" || mode == L"dlss-mismatch" || (fg && mode != L"fg-no-dlss");
+    const bool dlss = mode.starts_with(L"sr-") || mode == L"dlss-only" || mode == L"dlss-mismatch" || (fg && mode != L"fg-no-dlss");
     const bool protected_session = mode == L"protected" || mode == L"protected-late";
     if (mode != L"early" && mode != L"loaded" && mode != L"disabled" && mode != L"mismatch" &&
         !protected_session && !silent && !af && !flip && !reveal && !dlss && !movement && !shared_movement && !camera && !steering && !driving_camera && !wide && !background && !triggers && !cpu && !dlc) {
@@ -100,7 +101,19 @@ int wmain(int argc, wchar_t **argv) {
         << (mode == L"steering-only" ? "\nDeadZone=2\nLinearResponse=true" : "")
         << (mode == L"steering-invalid" ? "\nDeadZone=-1" : "")
         << "\n[DLSS]\nMode=" << (dlss ? "Quality" : "Off")
-        << (fg ? "\n[Frame Generation]\nEnabled=true" : "")
+        << (mode == L"sr-custom" ? "\n[Upscaling]\nMethod=DLSS\nMode=Quality\nRenderScale=0.75\nDLSSPreset=k" :
+            mode == L"sr-min" ? "\n[Upscaling]\nMethod=DLSS\nMode=Native\nRenderScale=0.33" :
+            mode == L"sr-rounded" ? "\n[Upscaling]\nMethod=DLSS\nMode=Quality\nRenderScale=0.333" :
+            mode == L"sr-below" ? "\n[Upscaling]\nMethod=DLSS\nMode=Balanced\nRenderScale=0.329" :
+            mode == L"sr-above" ? "\n[Upscaling]\nMethod=DLSS\nMode=Balanced\nRenderScale=1.01" :
+            mode == L"sr-native" ? "\n[Upscaling]\nMethod=DLSS\nMode=Quality\nRenderScale=1.0" :
+            mode == L"sr-decimal" ? "\n[Upscaling]\nMethod=DLSS\nMode=Quality\nRenderScale=0.67" :
+            mode == L"sr-invalid" ? "\n[Upscaling]\nMethod=DLSS\nMode=Balanced\nRenderScale=0.8oops" :
+            mode == L"sr-fsr" ? "\n[Upscaling]\nMethod=FSR\nMode=Balanced" :
+            mode == L"sr-xess" ? "\n[Upscaling]\nMethod=XeSS\nMode=Ultra Quality Plus" :
+            mode == L"sr-mixed" ? "\n[Upscaling]\nMethod=XeSS\nMode=Quality\n[Frame Generation]\nMode=FSR" :
+            mode == L"fg-native" ? "\n[Upscaling]\nMethod=Off\n[Frame Generation]\nMode=XeSS" :
+            fg ? "\n[Frame Generation]\nEnabled=true" : "")
         << "\n[Collectibles Reveal]\nMoneyBags=" << (mode == L"collectibles-only" ? "true" : "false")
         << "\nGnomeOutfit=" << (mode == L"gnomes-only" ? 1 : 0)
         << "\n[Flip Model]\nEnabled=" << (flip || protected_session ? "true" : "false")
@@ -291,7 +304,7 @@ int wmain(int argc, wchar_t **argv) {
             return 19;
         }
     }
-    if ((base[history] == 0xE9) != (mode == L"fg")) return 20;
+    if ((base[history] == 0xE9) != (mode == L"fg" || modern_fg || mode == L"sr-fsr")) return 20;
     if ((base[ubi ? 0x11B5A7F : 0x5EC4650] == 0xE9) != reveal ||
         (base[ubi ? 0x1039BB5 : 0x5D30E5A] == 0xE9) != (mode == L"gnomes-only")) {
         return 18;
@@ -335,6 +348,16 @@ int wmain(int argc, wchar_t **argv) {
                                                                : "Texture streaming batch limit: 2")) return 62;
     if ((defaults || mode == L"steering-invalid") && !lines.contains("Steering dead zone 10%, squared")) return 46;
     if (mode == L"steering-only" && !lines.contains("Steering dead zone 2%, linear")) return 47;
+    if (mode == L"sr-custom" && (!lines.contains("DLSS (0.7500)") || !lines.contains("DLSS preset hint: K"))) return 63;
+    if ((mode == L"sr-invalid" || mode == L"sr-below" || mode == L"sr-above") && !lines.contains("DLSS (0.5800)")) return 64;
+    if ((mode == L"sr-min" || mode == L"sr-rounded") && !lines.contains("DLSS (0.3333)")) return 70;
+    if (mode == L"sr-native" && !lines.contains("DLSS (1.0000)")) return 71;
+    if (mode == L"sr-decimal" && !lines.contains("DLSS (0.6700)")) return 72;
+    if (mode == L"sr-fsr" && !lines.contains("FSR (0.5882)")) return 65;
+    if (mode == L"sr-xess" && !lines.contains("XeSS (0.7692)")) return 66;
+    if (mode == L"sr-mixed" && !lines.contains("XeSS (0.5882), Frame Generation: FSR")) return 67;
+    if (mode == L"fg-native" && !lines.contains("Off (1.0000), Frame Generation: XeSS")) return 68;
+    if ((modern_fg || mode == L"fg") && !lines.contains("Frame Generation: pause manager bound")) return 69;
     if (dlc && !lines.contains("SavePath must be")) return 34;
     if (protected_session && !lines.contains("Skipping all patches")) {
         return 13;

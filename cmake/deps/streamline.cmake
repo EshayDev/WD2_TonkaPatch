@@ -5,10 +5,9 @@ set(STREAMLINE_TAG "v2.14.16")
 set(STREAMLINE_DIR "${CMAKE_BINARY_DIR}/_deps/streamline-${STREAMLINE_TAG}")
 set(archive "streamline-sdk-${STREAMLINE_TAG}.zip")
 set(zip "${CMAKE_BINARY_DIR}/_deps/${archive}")
-file(DOWNLOAD
+download_pinned(
     "https://github.com/NVIDIA-RTX/Streamline/releases/download/${STREAMLINE_TAG}/${archive}"
-    "${zip}" TLS_VERIFY ON
-    EXPECTED_HASH SHA256=32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b)
+    "${zip}" 32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b)
 
 set(STREAMLINE_RUNTIME)
 set(files license.txt "include/*.h" bin/x64/reflex.license.txt bin/x64/nvngx_dlss.license.txt)

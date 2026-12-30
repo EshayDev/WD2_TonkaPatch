@@ -34,9 +34,11 @@ namespace streamline_fg {
 
     bool reproject(Camera &camera, const std::array<float, 16> &previous);
     // Loads sl.interposer.dll and starts Streamline. Before D3D12CreateDevice.
-    auto start() -> bool;
-    // Hands the device to Streamline and checks DLSS-G, Reflex and PCL run on it.
+    auto start(bool reflex_only = false) -> bool;
+    // FSR uses Reflex and PCL without the DLSS-G plugin or factory.
     auto attach(ID3D12Device *device) -> bool;
+    void detach();
+    void set_interval(unsigned microseconds);
     // Swaps a DXGI factory for Streamline's, whose swap chains generate frames.
     auto upgrade(void **factory) -> bool;
     // Started and attached.

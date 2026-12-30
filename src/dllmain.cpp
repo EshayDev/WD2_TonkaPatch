@@ -48,7 +48,7 @@ namespace {
     bool force_af {};
     bool flip_model {};
     bool allow_tearing {};
-    bool dlss_enabled {};
+    bool capture_enabled {};
     hooks::Collectibles collectibles {};
     using Resolver = decltype(&GetProcAddress);
     Resolver *resolver_slot {};
@@ -58,6 +58,55 @@ namespace {
         wchar_t value[16];
         GetPrivateProfileStringW(section, key, fallback, value, _countof(value), path);
         return !_wcsicmp(value, L"true") || !std::wcscmp(value, L"1");
+    }
+
+    void read_rendering(const wchar_t *path) {
+        using namespace hooks::dlss;
+        using proxy_present::Provider;
+        wchar_t value[64] {};
+        auto read = [&](const wchar_t *section, const wchar_t *key, const wchar_t *fallback = L"") {
+            return GetPrivateProfileStringW(section, key, fallback, value, _countof(value), path);
+        };
+        auto is = [&](const wchar_t *s) { return !_wcsicmp(value, s); };
+        // v0.3.0 selected DLSS by quality and enabled DLSS-G with a boolean.
+        if (read(L"Upscaling", L"Method")) {
+            method = is(L"DLSS") ? Method::dlss : is(L"FSR") ? Method::fsr :
+                     is(L"XeSS") ? Method::xess : Method::off;
+            read(L"Upscaling", L"Mode", L"Native");
+        } else {
+            read(L"DLSS", L"Mode", L"Off");
+            method = is(L"Off") ? Method::off : Method::dlss;
+        }
+        if (is(L"Native") || is(L"DLAA")) mode = Mode::dlaa;
+        else if (is(L"Quality")) mode = Mode::quality;
+        else if (is(L"Balanced")) mode = Mode::balanced;
+        else if (is(L"Performance")) mode = Mode::performance;
+        else if (is(L"Ultra Performance")) mode = Mode::ultra_performance;
+        else if (method == Method::xess && is(L"Ultra Quality")) mode = Mode::ultra_quality;
+        else if (method == Method::xess && is(L"Ultra Quality Plus")) mode = Mode::ultra_quality_plus;
+        else method = Method::off;
+        if (method == Method::dlss) {
+            read(L"Upscaling", L"RenderScale");
+            wchar_t *end {};
+            const float scale = std::wcstof(value, &end);
+            if (!*end && scale >= 0.33f && scale <= 1.f) {
+                // Accept rounded forms of the Ultra Performance minimum.
+                render_scale = scale < 1.f / 3 ? 1.f / 3 : scale;
+                if (scale == 1.f) mode = Mode::dlaa;
+                else if (mode == Mode::dlaa) mode = Mode::quality;
+            }
+            if (read(L"Upscaling", L"DLSSPreset") == 1) {
+                for (char letter : {'J', 'K', 'L', 'M'})
+                    if (*value == letter || *value == letter + 32) preset = letter;
+            }
+        }
+        if (read(L"Frame Generation", L"Mode")) {
+            proxy_present::provider = is(L"DLSS") ? Provider::dlss : is(L"FSR") ? Provider::fsr :
+                                      is(L"XeSS") ? Provider::xess : Provider::off;
+        } else if (method != Method::off && enabled(path, L"Frame Generation", L"Enabled", L"false")) {
+            proxy_present::provider = Provider::dlss;
+        }
+        proxy_present::enabled = proxy_present::provider != Provider::off;
     }
 
     // Apply the same startup policy at attach and at delayed engine resolution.
@@ -269,20 +318,22 @@ namespace {
         if (ultrawide) hooks::install_ultrawide(engine);
         if (driving_fov || auto_center.on_foot || auto_center.driving || texture_batch_limit)
             hooks::install_camera_context(engine, driving_fov, auto_center, texture_batch_limit);
-        if (proxy_present::enabled && (!dlss_enabled || !flip_model)) {
-            log::get()->warn("Frame Generation requires Flip Model and a working DLSS or DLAA mode");
+        if (proxy_present::enabled && !flip_model) {
+            log::get()->warn("Frame Generation requires Flip Model");
             proxy_present::enabled = false;
         }
-        if (dlss_enabled) dlss_enabled = hooks::dlss::install(engine);
-        if (!dlss_enabled) proxy_present::enabled = false;
+        capture_enabled = hooks::dlss::method != hooks::dlss::Method::off || proxy_present::enabled;
+        if (capture_enabled) capture_enabled = hooks::dlss::install(engine);
+        if (!capture_enabled) proxy_present::enabled = false;
         if (proxy_present::enabled) {
+            proxy_present::bind_pause_manager(engine);
             // RTSS selects its renderer before swap-chain creation. Make D3D12
             // visible at startup without requiring it when FG is disabled.
             if (!LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
                 proxy_present::enabled = false;
         }
-        if (fix_flickering || dlss_enabled) {
-            hooks::install_device_hooks(engine, fix_flickering, dlss_enabled);
+        if (fix_flickering || capture_enabled) {
+            hooks::install_device_hooks(engine, fix_flickering, capture_enabled);
         }
         if (force_af) {
             hooks::install_anisotropic_filtering(engine);
@@ -397,21 +448,17 @@ namespace {
         flip_model = enabled(path, L"Flip Model");
         allow_tearing = enabled(path, L"Flip Model", L"AllowTearing");
         collectibles = hooks::read_collectibles(path);
-        proxy_present::enabled = enabled(path, L"Frame Generation", L"Enabled", L"false");
-        wchar_t mode[32] {};
-        GetPrivateProfileStringW(L"DLSS", L"Mode", L"Off", mode, _countof(mode), path);
-        constexpr const wchar_t *modes[] {L"DLAA", L"Quality", L"Balanced", L"Performance", L"Ultra Performance"};
-        for (size_t i = 0; i < std::size(modes); ++i) {
-            if (!_wcsicmp(mode, modes[i])) {
-                hooks::dlss::mode = static_cast<hooks::dlss::Mode>(i);
-                dlss_enabled = true;
-            }
-        }
+        read_rendering(path);
         if (enabled(path, L"Logging")) {
             wcscpy_s(path + size - 4, 5, L".log");
             log::init(path);
             log::get()->info("WD2_TonkaPatch v{} initializing (PID {})", PATCH_VERSION, GetCurrentProcessId());
+            log::get()->info("Upscaling: {} ({:.4f}), Frame Generation: {}", hooks::dlss::name(),
+                             hooks::dlss::ratio(), proxy_present::provider == proxy_present::Provider::dlss ? "DLSS" :
+                             proxy_present::provider == proxy_present::Provider::fsr ? "FSR" :
+                             proxy_present::provider == proxy_present::Provider::xess ? "XeSS" : "Off");
             log::get()->info("Intro Skip: {}", skip_intro);
+            if (hooks::dlss::preset) log::get()->info("DLSS preset hint: {}", hooks::dlss::preset);
             if (limit_cpu && !cpu_limit.max_cores)
                 log::get()->warn("Invalid CPU Core Limit settings. Leaving affinity unchanged.");
             else if (limit_cpu)

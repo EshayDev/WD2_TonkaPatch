@@ -1,4 +1,6 @@
 #include "hooks/dlss_backend.hpp"
+#include "hooks/fsr_sr.hpp"
+#include "hooks/xess_sr.hpp"
 
 #include <cmath>
 #include <cwchar>
@@ -16,12 +18,14 @@ namespace hooks::dlss {
         struct Settings {
             UINT width, height, target_width, target_height;
             NVSDK_NGX_PerfQuality_Value quality;
+            char preset_hint;
             int flags;
             bool operator==(const Settings &) const = default;
         };
 
         // Explicit lifetime: no driver calls from static destructors under loader lock.
         struct Backend {
+            Method active = Method::off;
             ID3D11Device *device = nullptr;
             ID3DDeviceContextState *state = nullptr;
             NVSDK_NGX_Parameter *params = nullptr;
@@ -82,6 +86,14 @@ namespace hooks::dlss {
             } else if (s.width >= output.Width || s.height >= output.Height) {
                 return false; // A native resolve is never a successful SR frame.
             }
+            // WD2 prepares full, tightly sized textures with unjittered motion in render pixels.
+            if (method != Method::dlss)
+                return (method == Method::xess || (f.mode != Mode::ultra_quality &&
+                        f.mode != Mode::ultra_quality_plus)) &&
+                       s.width == color.Width && s.height == color.Height &&
+                       !f.full_res_motion && !f.jittered_motion &&
+                       f.mv_scale_x == 1 && f.mv_scale_y == 1 && f.pre_exposure == 1;
+            s.preset_hint = preset;
             switch (f.mode) {
             case Mode::dlaa: s.quality = NVSDK_NGX_PerfQuality_Value_DLAA; break;
             case Mode::quality: s.quality = NVSDK_NGX_PerfQuality_Value_MaxQuality; break;
@@ -155,6 +167,13 @@ namespace hooks::dlss {
                 create.Feature.InTargetHeight = s.target_height;
                 create.Feature.InPerfQualityValue = s.quality;
                 create.InFeatureCreateFlags = s.flags;
+                const unsigned hint = s.preset_hint ? unsigned(s.preset_hint - 'A' + 1) : 0;
+                for (const char *key : {NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA,
+                                        NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
+                                        NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced,
+                                        NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
+                                        NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance})
+                    backend.params->Set(key, hint);
                 NVSDK_NGX_Handle *handle = nullptr;
                 const auto result = NGX_D3D11_CREATE_DLSS_EXT(ctx, &handle, backend.params, &create);
                 if (result != NVSDK_NGX_Result_Success || !handle) return failed("create", result);
@@ -180,14 +199,18 @@ namespace hooks::dlss {
             }
             backend.reset = false;
             if (changed)
-                log::get()->info("DLSS evaluated {}x{} -> {}x{} (NGX quality {}, flags {:#x})",
+                log::get()->info("DLSS evaluated {}x{} -> {}x{} (NGX quality {}, flags {:#x}, preset hint {})",
                                  s.width, s.height, s.target_width, s.target_height,
-                                 int(s.quality), s.flags);
+                                 int(s.quality), s.flags, s.preset_hint ? s.preset_hint : '-');
             return true;
         }
     }
 
     void shutdown() noexcept {
+        if (backend.active == Method::fsr || backend.active == Method::xess) {
+            fsr_sr::shutdown(); // Drain the shared queue before releasing XeSS.
+            xess_sr::shutdown();
+        }
         release_feature();
         if (backend.params) NVSDK_NGX_D3D11_DestroyParameters(backend.params);
         if (backend.initialized) NVSDK_NGX_D3D11_Shutdown1(backend.device);
@@ -197,6 +220,8 @@ namespace hooks::dlss {
     }
 
     bool evaluate(ID3D11DeviceContext *context, const Frame &frame, bool clean_context) noexcept try {
+        if (method != backend.active) shutdown();
+        if (method == Method::off) return false;
         if (!context || context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) {
             backend.reset = true;
             return false;
@@ -211,9 +236,24 @@ namespace hooks::dlss {
         const bool first = device.Get() != backend.device;
         if (first) {
             shutdown();
+            backend.active = method;
             backend.device = device.Detach();
-        } else if (!backend.ready || (!backend.feature && settings == backend.settings)) {
+        } else if (!backend.ready || (method == Method::dlss && !backend.feature &&
+                                      settings == backend.settings)) {
             return false; // Don't retry a failed driver or feature every frame.
+        }
+        if (method != Method::dlss) {
+            // Only copies and fence operations touch D3D11. No pipeline state is changed.
+            Frame input = frame;
+            input.reset |= backend.reset;
+            const auto record = method == Method::xess ? xess_sr::record : nullptr;
+            backend.ready = fsr_sr::evaluate(context, input, record);
+            if (!backend.ready) {
+                xess_sr::shutdown();
+                log::get()->warn("DX12 SR unavailable, using stock resolve");
+            }
+            backend.reset = !backend.ready;
+            return backend.ready;
         }
         if (!clean_context && !backend.state) {
             ComPtr<ID3D11Device1> dev;

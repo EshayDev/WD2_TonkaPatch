@@ -14,6 +14,8 @@
 #include <utility>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
+#include <d3d11shader.h>
+#include <string_view>
 #include <wrl/client.h>
 
 namespace hooks::dlss {
@@ -50,7 +52,7 @@ namespace {
         ComPtr<ID3DBlob> result, errors;
         if (FAILED(D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr, entry,
                               target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &result, &errors))) {
-            log::get()->error("DLSS {}: {}", entry, errors ? (char *)errors->GetBufferPointer() : "compile failed");
+            log::get()->error("Scene shader {}: {}", entry, errors ? (char *)errors->GetBufferPointer() : "compile failed");
         }
         return result;
     }
@@ -89,6 +91,9 @@ namespace {
     struct Pass final : IUnknown {
         std::atomic<ULONG> refs {1};
         ComPtr<SRV> depth, velocity, scene;
+        ComPtr<ID3D11Resource> geometry_depth, geometry_motion, effect_depth;
+        const char *effect = "none";
+        const char *source = "unknown";
         ComPtr<RTV> target;
         ComPtr<Buffer> viewport, gamma;
         ComPtr<List> prefix, tail;
@@ -159,7 +164,7 @@ namespace {
         return copy;
     }
 
-    enum class Stage { gamma, blur, reflections };
+    enum class Stage { gamma, blur, reflections, reflections_alt, tonemap };
     // Most lists end with gamma. Phone transitions can batch UI into that
     // same list. Split only if a subsequent draw actually arrives.
     thread_local Context *last_gamma {};
@@ -181,13 +186,26 @@ namespace {
             c->OMGetRenderTargets(1, &pass->target, nullptr);
             pass->gamma = constants(c, 0, 64);
         } else {
-            const bool blur = stage == Stage::blur;
-            c->PSGetShaderResources(blur ? 0 : 2, 1, &pass->depth);
-            c->PSGetShaderResources(blur ? 2 : 7, 1, &pass->velocity);
-            pass->viewport = constants(c, blur ? 0 : 1, 3008);
+            const bool blur = stage == Stage::blur, alt = stage == Stage::reflections_alt;
+            ComPtr<SRV> depth, velocity;
+            c->PSGetShaderResources(blur ? 0 : alt ? 1 : 2, 1, &depth);
+            D3D11_TEXTURE2D_DESC z {};
+            if (!describe(depth.Get(), z) || z.Format != DXGI_FORMAT_R32G8X24_TYPELESS) return;
+            if (stage != Stage::tonemap) {
+                c->PSGetShaderResources(blur ? 2 : alt ? 5 : 7, 1, &velocity);
+                D3D11_TEXTURE2D_DESC v {};
+                if (!describe(velocity.Get(), v) || v.Format != DXGI_FORMAT_R16G16_FLOAT ||
+                    v.Width != z.Width || v.Height != z.Height) return;
+                pass->velocity = velocity;
+                depth->GetResource(&pass->effect_depth);
+                pass->effect = blur ? "blur" : alt ? "SSR t5" : "SSR t7";
+            }
+            pass->depth = depth;
+            pass->source = stage == Stage::tonemap ? "tone map" : pass->effect;
+            pass->viewport = constants(c, blur || alt ? 0 : 1, 3008);
             // Match the camera to the recorded depth/velocity pass. The next
             // camera can already be built when this list reaches the GPU.
-            if (proxy_present::wants_inputs()) pass->view = dlss_camera::snapshot();
+            if (proxy_present::wants_inputs() || method == Method::fsr) pass->view = dlss_camera::snapshot();
         }
     }
 
@@ -197,28 +215,59 @@ namespace {
         bool has_previous {};
         Renderer gpu;
         ComPtr<Pass> inputs;
+        ComPtr<ID3D11Resource> geometry_depth, geometry_motion, effect_depth;
+        ComPtr<SRV> effect_motion;
+        const char *effect = "none";
+        unsigned missed {};
+        bool waiting {};
+        bool disabled {};
         ULONGLONG last {};
         bool reset = true;
     };
 
     void resolve(Context *context, Pass &scene, History &history) {
         auto inputs = std::move(history.inputs);
+        auto geometry_depth = std::move(history.geometry_depth);
+        auto geometry_motion = std::move(history.geometry_motion);
+        auto effect_depth = std::move(history.effect_depth);
+        auto velocity_view = std::move(history.effect_motion);
         auto &gpu = history.gpu;
         const bool reset = std::exchange(history.reset, true);
-        if (!inputs || !inputs->viewport || !scene.gamma) return;
         const bool fg = proxy_present::wants_inputs();
-        auto jitter = fg ? inputs->view.jitter : dlss_camera::current();
+        const bool sr = method != Method::off;
+        if ((!sr && !fg) || history.disabled || !scene.gamma) return;
+        const bool snapshot = fg || method == Method::fsr;
+        auto jitter = snapshot && inputs ? inputs->view.jitter : dlss_camera::current();
         if (jitter.x == 0 && jitter.y == 0) return;
-        if (reset) jitter = {};
-        D3D11_TEXTURE2D_DESC src, dst, depth, velocity;
-        if (!describe(scene.scene.Get(), src) || !describe(scene.target.Get(), dst) ||
-            !describe(inputs->depth.Get(), depth) || !describe(inputs->velocity.Get(), velocity) ||
-            src.Width != depth.Width || src.Height != depth.Height || src.Width != velocity.Width ||
-            src.Height != velocity.Height || velocity.Format != DXGI_FORMAT_R16G16_FLOAT ||
-            std::abs(float(src.Width) - float(dst.Width) * ratio()) > 3 ||
+        if (reset || !sr) jitter = {};
+        D3D11_TEXTURE2D_DESC src, dst, depth;
+        if (!describe(scene.scene.Get(), src) || !describe(scene.target.Get(), dst)) return;
+        if (!inputs || !inputs->viewport || !describe(inputs->depth.Get(), depth) ||
+            src.Width != depth.Width || src.Height != depth.Height) {
+            if (++history.missed == 120) {
+                log::get()->warn("No matching scene depth/viewport in 120 gamma passes. Using native resolution until inputs return.");
+                history.waiting = true;
+                dlss_camera::set_native(true);
+            }
+            return;
+        }
+        history.missed = 0;
+        if (std::exchange(history.waiting, false)) dlss_camera::set_native(false);
+        if (std::abs(float(src.Width) - float(dst.Width) * ratio()) > 3 ||
             std::abs(float(src.Height) - float(dst.Height) * ratio()) > 3) return;
         ComPtr<Device> d;
         context->GetDevice(&d);
+        ComPtr<ID3D11Resource> z;
+        inputs->depth->GetResource(&z);
+        if (effect_depth != z) velocity_view.Reset();
+        const char *motion_source = velocity_view ? history.effect : "camera only";
+        if (geometry_motion && geometry_depth == z) {
+            ComPtr<SRV> motion;
+            if (SUCCEEDED(d->CreateShaderResourceView(geometry_motion.Get(), nullptr, &motion))) {
+                velocity_view = motion;
+                motion_source = "G-buffer RTV4";
+            }
+        }
         auto *c = context;
         const bool changed = gpu.device != d.Get() || gpu.w != src.Width || gpu.h != src.Height ||
                              gpu.ow != dst.Width || gpu.oh != dst.Height;
@@ -230,16 +279,21 @@ namespace {
             gpu.ow = dst.Width;
             gpu.oh = dst.Height;
             gpu.valid = gpu.init(d.Get());
-            log::get()->info("DLSS resources {}x{} -> {}x{}: {}", gpu.w, gpu.h, gpu.ow, gpu.oh, gpu.valid);
+            log::get()->info("Scene resources {}x{} -> {}x{}: {}", gpu.w, gpu.h, gpu.ow, gpu.oh, gpu.valid);
         }
-        if (!gpu.valid) return;
+        if (!gpu.valid) {
+            history.disabled = true;
+            dlss_camera::set_native(true);
+            return;
+        }
         const auto now = GetTickCount64();
         const bool restart = reset || changed || now - history.last > 250 ||
-                             (fg ? inputs->view.cut : dlss_camera::camera_cut());
+                             (snapshot ? inputs->view.cut : dlss_camera::camera_cut());
         const float params[] {float(gpu.w), float(gpu.h), 0, 0};
         c->UpdateSubresource(gpu.temporal.Get(), 0, nullptr, params, 0, 0);
         Buffer *cb[] {inputs->viewport.Get(), gpu.temporal.Get()};
-        SRV *srvs[] {scene.scene.Get(), inputs->depth.Get(), inputs->velocity.Get()};
+        // A null t2 reads zero: use camera reprojection when WD2 omits object vectors.
+        SRV *srvs[] {scene.scene.Get(), inputs->depth.Get(), velocity_view.Get()};
         ID3D11UnorderedAccessView *uavs[] {gpu.color.uav.Get(), gpu.depth.uav.Get(), gpu.motion.uav.Get()};
         c->CSSetConstantBuffers(0, 2, cb);
         c->CSSetShaderResources(0, 3, srvs);
@@ -254,16 +308,19 @@ namespace {
         frame.jitter_y = jitter.y;
         frame.hdr = false;
         frame.inverted_depth = true;
-        if (evaluate(context, frame, true)) {
-            D3D11_VIEWPORT viewport {0, 0, float(gpu.ow), float(gpu.oh), 0, 1};
-            c->RSSetViewports(1, &viewport);
-            c->OMSetRenderTargets(1, scene.target.GetAddressOf(), nullptr);
-            c->VSSetShader(gpu.vertex.Get(), nullptr, 0);
-            c->PSSetShader(gpu.pixel.Get(), nullptr, 0);
-            c->PSSetConstantBuffers(0, 1, scene.gamma.GetAddressOf());
-            c->PSSetShaderResources(0, 1, gpu.output.srv.GetAddressOf());
-            c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            c->Draw(3, 0);
+        frame.view_proj = inputs->view.matrix.data();
+        if (!sr || evaluate(context, frame, true)) {
+            if (sr) {
+                D3D11_VIEWPORT viewport {0, 0, float(gpu.ow), float(gpu.oh), 0, 1};
+                c->RSSetViewports(1, &viewport);
+                c->OMSetRenderTargets(1, scene.target.GetAddressOf(), nullptr);
+                c->VSSetShader(gpu.vertex.Get(), nullptr, 0);
+                c->PSSetShader(gpu.pixel.Get(), nullptr, 0);
+                c->PSSetConstantBuffers(0, 1, scene.gamma.GetAddressOf());
+                c->PSSetShaderResources(0, 1, gpu.output.srv.GetAddressOf());
+                c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                c->Draw(3, 0);
+            }
             if (fg) {
                 c->OMSetRenderTargets(0, nullptr, nullptr);
                 streamline_fg::Camera camera {};
@@ -279,12 +336,14 @@ namespace {
                                                  gpu.w, gpu.h, scene.target.Get(), camera);
                 }
             }
-            static unsigned resolved {};
-            if (++resolved == 300 || resolved == 1200)
-                log::get()->info("{} DLSS frames submitted, jitter ({:.4f}, {:.4f}) px",
-                                 resolved, jitter.x, jitter.y);
+            if (!history.last)
+                log::get()->info("Scene inputs: depth {}, motion {}", inputs->source, motion_source);
             history.last = now;
             history.reset = false;
+        } else {
+            log::get()->warn("{} evaluation failed. Restoring native resolution.", name());
+            history.disabled = true;
+            dlss_camera::set_native(true);
         }
         c->ClearState();
     }
@@ -309,24 +368,73 @@ namespace {
         return previous == expected;
     }
 
+    // WD2 binds object motion as the fifth G-buffer target. Keep its matching
+    // depth identity on the list so a secondary view cannot supply our vectors.
+    void geometry(Context *c, UINT count, RTV *const *views, ID3D11DepthStencilView *depth) {
+        if (count < 5 || count > D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT || !views || !views[4] || !depth) return;
+        D3D11_TEXTURE2D_DESC v {}, z {};
+        if (!describe(views[4], v) || v.Format != DXGI_FORMAT_R16G16_FLOAT ||
+            !(v.BindFlags & D3D11_BIND_SHADER_RESOURCE) || !describe(depth, z) ||
+            z.Format != DXGI_FORMAT_R32G8X24_TYPELESS || v.Width != z.Width || v.Height != z.Height) return;
+        auto pass = get_pass(c);
+        if (!pass) {
+            pass.Attach(new (std::nothrow) Pass);
+            if (!pass || FAILED(c->SetPrivateDataInterface(pass_key, pass.Get()))) return;
+        }
+        if (pass->prefix) return;
+        depth->GetResource(&pass->geometry_depth);
+        views[4]->GetResource(&pass->geometry_motion);
+    }
+
+    void targets(Context *c, UINT count, RTV *const *views, ID3D11DepthStencilView *depth) {
+        original<targets>.load()(c, count, views, depth);
+        geometry(c, count, views, depth);
+    }
+
+    void targets_uav(Context *c, UINT count, RTV *const *views, ID3D11DepthStencilView *depth,
+                     UINT first, UINT n, ID3D11UnorderedAccessView *const *uavs, const UINT *initial) {
+        original<targets_uav>.load()(c, count, views, depth, first, n, uavs, initial);
+        geometry(c, count, views, depth);
+    }
+
     HRESULT create_pixel(Device *d, const void *bytes, SIZE_T length, ID3D11ClassLinkage *link, Pixel **out) {
         auto hr = original<create_pixel>.load()(d, bytes, length, link, out);
         if (SUCCEEDED(hr) && out && *out && bytes && length >= 20) {
-            // Full DXBC checksums of the final gamma pass and the two passes
-            // with a full-resolution depth/velocity pair and a Viewport buffer.
+            // Known variants also work without reflection data.
             constexpr unsigned hashes[][4] {
                 {0xe39e3531,0x0ce70d97,0xebb103e8,0x070d2d58},
                 {0x6e1006a2,0xef821584,0x6a9e390e,0x034ee476},
                 {0x1f5ffc71,0x395eb476,0x5803fcf1,0x9ad9f7dc},
-                {0x431065d2,0x8108a0c4,0x67af51f2,0xf96f0ae2}
+                {0x431065d2,0x8108a0c4,0x67af51f2,0xf96f0ae2},
+                {0x703e8a5e,0x8e055e02,0xe1bb94ad,0x30f6eca8}
             };
             for (unsigned i = 0; i < std::size(hashes); ++i) {
                 if (!std::memcmp(static_cast<const char *>(bytes) + 4, hashes[i], 16)) {
                     const auto stage = i == 3 ? Stage::gamma : static_cast<Stage>(i);
                     (*out)->SetPrivateData(shader_key, sizeof(stage), &stage);
-                    log::get()->info("DLSS matched shader {:#x}", hashes[i][0]);
+                    return hr;
                 }
             }
+            // Other SSR permutations shift both SRVs and the Viewport buffer.
+            // Reflect only likely candidates, not every material in the game.
+            const std::string_view code(static_cast<const char *>(bytes), length);
+            constexpr auto motion = "SSR__MotionVectorTexture__TexObj__";
+            constexpr auto depth = "Viewport__DepthVPSampler__TexObj__";
+            constexpr auto hdr = "HDREffects__DepthTexture";
+            if (!code.contains(motion) && !code.contains(hdr)) return hr;
+            ComPtr<ID3D11ShaderReflection> reflection;
+            if (FAILED(D3DReflect(bytes, length, IID_PPV_ARGS(&reflection)))) return hr;
+            auto bound = [&](const char *resource, UINT slot) {
+                D3D11_SHADER_INPUT_BIND_DESC binding {};
+                return SUCCEEDED(reflection->GetResourceBindingDescByName(resource, &binding)) &&
+                       binding.BindPoint == slot && binding.BindCount == 1;
+            };
+            Stage stage;
+            if (bound(motion, 5) && bound(depth, 1) && bound("Viewport", 0)) stage = Stage::reflections_alt;
+            else if (bound(motion, 7) && bound(depth, 2) && bound("Viewport", 1)) stage = Stage::reflections;
+            else if (bound(hdr, 2) && bound("Viewport", 1) && bound("HDRLighting", 3)) stage = Stage::tonemap;
+            else return hr;
+            (*out)->SetPrivateData(shader_key, sizeof(stage), &stage);
         }
         return hr;
     }
@@ -387,6 +495,8 @@ namespace {
         if (SUCCEEDED(hr) && out && *out) {
             std::scoped_lock guard(install_mutex);
             if (redirect<finish>(*out, 114)) {
+                redirect<targets>(*out, 33);
+                redirect<targets_uav>(*out, 34);
                 redirect<draw>(*out, 13);
                 redirect<indexed>(*out, 12);
                 redirect<instanced>(*out, 21);
@@ -403,10 +513,21 @@ namespace {
         if (!list) return;
         auto pass = get_pass(list);
         if (!pass) return;
-        // NGX must run on the immediate context. The original gamma draw
+        // Resolve on the immediate context. The original gamma draw
         // remains intact unless we successfully replace it before HUD submission.
         static auto *history = new History;
-        if (pass->viewport) history->inputs = pass;
+        if (pass->geometry_motion) {
+            history->geometry_depth = pass->geometry_depth;
+            history->geometry_motion = pass->geometry_motion;
+        }
+        if (pass->viewport) {
+            if (pass->velocity) {
+                history->effect_depth = pass->effect_depth;
+                history->effect_motion = pass->velocity;
+                history->effect = pass->effect;
+            }
+            history->inputs = pass;
+        }
         if (pass->scene) {
             resolve(c, *pass.Get(), *history);
             dlss_camera::set_resolving(!history->reset);
@@ -430,12 +551,17 @@ bool install(HMODULE engine) noexcept {
     wchar_t path[32768] {};
     const DWORD length = GetModuleFileNameW(nullptr, path, _countof(path));
     if (!length || length >= _countof(path)) return false;
-    auto *name = std::wcsrchr(path, L'\\');
-    if (!name || (name - path) + 1 + std::size(L"nvngx_dlss.dll") > _countof(path)) return false;
-    wcscpy_s(name + 1, std::size(L"nvngx_dlss.dll"), L"nvngx_dlss.dll");
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
-        log::get()->warn("Missing nvngx_dlss.dll. Leaving native rendering enabled.");
-        return false;
+    if (method != Method::off) {
+        auto *file = std::wcsrchr(path, L'\\');
+        const auto *runtime = method == Method::dlss ? L"nvngx_dlss.dll" :
+                              method == Method::fsr ? L"amd_fidelityfx_dx12.dll" : L"libxess.dll";
+        if (!file || (file - path) + 2 + std::wcslen(runtime) > _countof(path)) return false;
+        wcscpy_s(file + 1, _countof(path) - (file + 1 - path), runtime);
+        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+            log::get()->warn("Missing {} runtime. Leaving native rendering enabled.", name());
+            method = Method::off;
+            if (!proxy_present::enabled) return false;
+        }
     }
     auto *base = reinterpret_cast<unsigned char *>(engine);
     constexpr unsigned char samples[] {0x83,0xb9,0x8c,0x01,0,0,0,0x75,0x22,0x8b,0x81,0x84,1,0,0};

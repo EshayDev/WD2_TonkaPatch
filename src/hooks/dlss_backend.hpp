@@ -3,7 +3,11 @@
 #include <d3d11.h>
 
 namespace hooks::dlss {
-    enum class Mode { dlaa, quality, balanced, performance, ultra_performance };
+    enum class Method { off, dlss, fsr, xess };
+    inline Method method = Method::off;
+    inline char preset = 0; // Uppercase NGX preset letter, or zero for the SDK default.
+    enum class Mode { dlaa, quality, balanced, performance, ultra_performance,
+                      ultra_quality, ultra_quality_plus };
 
     struct Frame {
         ID3D11Texture2D *color = nullptr;
@@ -21,6 +25,7 @@ namespace hooks::dlss {
         bool jittered_motion = false;
         bool full_res_motion = false;
         float pre_exposure = 1;
+        const float *view_proj = nullptr; // Unjittered row-major clip = M * world, borrowed for FSR.
     };
 
     // Serialize on the render thread. Inputs need SRV binding, separate output needs UAV.

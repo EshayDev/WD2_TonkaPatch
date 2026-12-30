@@ -8,14 +8,17 @@
 #include "hooks/streamline_fg.hpp"
 
 // Presents the game's D3D11 frames through a D3D12 swap chain of our own, as
-// DLSS Frame Generation runs on D3D12 only.
+// all frame generation backends use D3D12.
 //
 // The game's swap chain is created on a hidden window, so every call the game
 // makes on it still works; its Present copies the back buffer into a texture
 // shared with a D3D12 device on the same adapter and hands it to a presenter
-// thread, which presents it on the game's window through Streamline.
+// thread, which presents it through Streamline, FidelityFX or XeSS.
 namespace proxy_present {
+    enum class Provider { off, dlss, fsr, xess };
+    inline Provider provider = Provider::off;
     inline bool enabled = false;
+    void bind_pause_manager(HMODULE engine);
     // Creates the D3D12 device, queue and swap chain for `window`, sized and
     // formatted like the game's back buffer. Returns the hidden window the
     // game's swap chain should be created on, or nullptr to present normally.
@@ -37,7 +40,7 @@ namespace proxy_present {
     // window, not the hidden one.
     auto resize_size(IUnknown *chain, UINT &width, UINT &height) -> bool;
 
-    // ---- DLSS-G inputs, on the game's immediate context between two Presents
+    // ---- Frame generation inputs on the immediate context between two Presents
 
     auto wants_inputs() -> bool;
     // The scene's depth (R32_FLOAT) and motion (R16G16_FLOAT, pixels).
