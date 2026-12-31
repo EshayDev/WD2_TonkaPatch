@@ -2,10 +2,12 @@
 #include "hooks/stick.hpp"
 #include "hooks/stick_filter.hpp"
 #include "logger.hpp"
-#include "win32/image.hpp"
+#include "game/control_sites.hpp"
+
 #include <Xinput.h>
 #include <array>
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <safetyhook/mid_hook.hpp>
 
@@ -104,37 +106,28 @@ namespace {
 
 void hooks::install_steering(HMODULE engine, Steering settings) noexcept {
     auto logger = log::get("hooks.steering");
-    if (!stick_filter.init(engine)) {
-        if (const auto rva = stick_filter.mismatch_rva())
-            return logger->warn("Steering helper signature mismatch at {:x}", rva);
-        return logger->warn("Unsupported steering build");
-    }
-    const bool ubi = win32::ubisoft(engine), plus = win32::plus(engine);
-    auto *base = reinterpret_cast<unsigned char *>(engine);
+    if (!stick_filter.init(engine)) return logger->warn("Steering helper signature mismatch");
+    auto *calls = game::find(engine, game::steer_calls);
+    if (!calls) return logger->warn("Steering caller signature mismatch");
     config = settings;
-    filter_return = uintptr_t(base) + (plus ? 0xE2F2797 : ubi ? 0xB75C517 : 0x6B6AA4E);
-    setter_return = uintptr_t(base) + (plus ? 0xE2F27B3 : ubi ? 0xB75C533 : 0x6B6AA6A);
+    filter_return = reinterpret_cast<uintptr_t>(calls);
+    setter_return = reinterpret_cast<uintptr_t>(calls + 28); // Return from the second call in steer_calls.
     struct Site {
-        int rva;
+        BYTE *address;
         void (*callback)(Context &);
-        std::array<unsigned char, 16> bytes;
     };
     const Site sites[] {
-        {plus ? 0xD909398 : ubi ? 0xB0AE158 : 0x68D98F8, poll,
-         {0x39,0x83,0x80,1,0,0,0x0F,0x84,static_cast<unsigned char>(ubi ? 0x17 : 0x44),2,0,0,0x48,0x89,0x6C,0x24}},
-        ubi ? Site{0x1DB1518, filter, {0x40,0x53,0x48,0x83,0xEC,0x20,0xF3,0x0F,0x10,0x1D,0x8A,0x5C,0x7E,1,0xF3,0x0F}}
-            : Site{0x6B69491, filter, {0x53,0x48,0x83,0xEC,0x20,0xF3,0x0F,0x10,0x1D,0x12,0xDD,0xA2,0xFC,0xF3,0x0F,0x10}},
-        {ubi ? 0x1DC7045 : 0x6B7FBA7, setter, {0xF3,0x0F,0x11,0x81,0xAC,0,0,0,0xC6,0x81,0xC4,0,0,0,0,0xC3}},
-        {ubi ? 0x1DCA52D : 0x6B83237, packet, {0xFF,0x90,0x18,3,0,0,0x48,0x8B,0x5C,0x24,0x30,0x48,0x8B,0x6C,0x24,0x38}},
+        {game::find(engine, game::steer_poll), poll},
+        {game::push_rbx_entry(engine, game::steer_filter), filter},
+        {game::find(engine, game::steer_setter), setter},
+        {game::find(engine, game::steer_packet), packet},
     };
     decltype(installed) temp;
     for (size_t i = 0; i < temp.size(); ++i) {
         const auto &site = sites[i];
-        if (!win32::readable(base + site.rva, site.bytes.size()) ||
-            std::memcmp(base + site.rva, site.bytes.data(), site.bytes.size()))
-            return logger->warn("Steering signature mismatch at {:x}", site.rva);
-        auto hook = MidHook::create(base + site.rva, site.callback);
-        if (!hook) return logger->warn("Cannot install steering hook at {:x}", site.rva);
+        if (!site.address) return logger->warn("Steering signature mismatch at site {}", i);
+        auto hook = MidHook::create(site.address, site.callback);
+        if (!hook) return logger->warn("Cannot install steering hook at site {}", i);
         temp[i] = std::move(*hook);
     }
     installed = std::move(temp);

@@ -8,6 +8,7 @@
 #include <safetyhook.hpp>
 #include <utility>
 
+#include "game/world_sites.hpp"
 #include "logger.hpp"
 
 #include "win32/image.hpp"
@@ -82,8 +83,9 @@ namespace {
         void (*clear)(void **);
     };
 
-    Engine              game {};
-    Address             base {};
+    Engine              api {};
+    Address             settings_table {}, pickups_table {};
+    const Address      *active_manager {};
     hooks::Collectibles options {};
     SafetyHookMid settings_created, settings_destroyed, pickups_created, pickups_destroyed, update;
 
@@ -131,7 +133,7 @@ namespace {
         Snapshot        result {};
         std::lock_guard lock(database);
         for (auto object : settings) {
-            if (!object || field<Address>(object, 0) != base + 0x3767C30) {
+            if (!object || field<Address>(object, 0) != settings_table) {
                 continue;
             }
             const auto handle = field<Id>(object, 8);
@@ -144,7 +146,7 @@ namespace {
 
         // The sorted pickup list is recreated per save. The game doesn't mark
         // gnome discoveries complete, so check actual pickups, never proximity.
-        if (pickups && field<Address>(pickups, 0) == base + 0x3731320) {
+        if (pickups && field<Address>(pickups, 0) == pickups_table) {
             const auto *ids   = field<const Id *>(pickups, 0x248);
             const auto  count = field<std::uint32_t>(pickups, 0x254) & 0x7FFFFFFFu;
             if (ids && count && count <= field<std::uint32_t>(pickups, 0x250) && count <= 100000) {
@@ -170,7 +172,7 @@ namespace {
             }
             const auto icon = data.icons[std::to_underlying(item.icon)];
             Node      *node {};
-            game.find(table, &node, &item.id);
+            api.find(table, &node, &item.id);
             if (reinterpret_cast<Address>(node) == table) {
                 if (icon && !data.taken[i]) {
                     pending[count++] = {item.id, icon, item.x, item.y, item.z, revealed};
@@ -183,8 +185,8 @@ namespace {
             auto &entry = node->entry;
             if (data.taken[i]) {
                 if (node->marker) {
-                    game.release(node->marker);
-                    game.clear(&node->marker);
+                    api.release(node->marker);
+                    api.clear(&node->marker);
                 }
                 entry.icon  = 0;
                 entry.state = collected;
@@ -200,10 +202,10 @@ namespace {
         }
         if (count) {
             Entries entries {0, pending, count, count};
-            game.load(manager, &entries);
+            api.load(manager, &entries);
         }
         if (count || refresh) {
-            game.create_markers(manager);
+            api.create_markers(manager);
         }
     }
 
@@ -212,7 +214,7 @@ namespace {
         // iterates FSMs. +0x48 is set at marker creation and reset on teardown.
         static ULONGLONG next {};
         const auto       now = GetTickCount64();
-        if (now < next || ctx.rdi != field<Address>(base, 0x3FE50A8) || !ctx.rdi ||
+        if (now < next || ctx.rdi != *active_manager || !ctx.rdi ||
             !field<std::uint8_t>(ctx.rdi, 0x48)) {
             return;
         }
@@ -221,58 +223,50 @@ namespace {
     }
 
     auto install_hooks(HMODULE engine, bool gnomes) -> bool {
-        struct Site {
-            DWORD         rva;
-            unsigned char bytes[8];
-        };
-        constexpr Site steam[] {
-            {0x5E7F986, {0x48, 0x89, 0xD8, 0x48, 0x83, 0xC4, 0x20, 0x5B}},
-            {0x5E86928, {0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8D, 0x05}},
-            {0x5EC4650, {0x48, 0x89, 0xF9, 0xE8, 0x27, 0x14, 0x00, 0x00}},
-            {0x5EB15D6, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74}},
-            {0x6FEEB8B, {0x48, 0x8B, 0x41, 0x10, 0x45, 0x31, 0xC9, 0x48}},
-            {0x5E9FE4A, {0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48}},
-            {0x5D30E5A, {0x48, 0x89, 0xF0, 0x49, 0x8B, 0x73, 0x20, 0x4C}},
-            {0x5D340E9, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74}},
-            {0x55F751D, {0x53, 0x48, 0x83, 0xEC, 0x20, 0x80, 0x79, 0x30}},
-            {0x56327EF, {0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCB}},
-        };
-        constexpr Site ubisoft[] {
-            {0x11744BF, {0x48, 0x8B, 0xC3, 0x48, 0x83, 0xC4, 0x20, 0x5B}},
-            {0x117B254, {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8D}},
-            {0x11B5A7F, {0x48, 0x8B, 0xCF, 0xE8, 0xCD, 0x13, 0x00, 0x00}},
-            {0x11A3374, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74}},
-            {0x2201068, {0x48, 0x8B, 0x41, 0x10, 0x45, 0x33, 0xC9, 0x48}},
-            {0x1193954, {0x40, 0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x20}},
-            {0x1039BB5, {0x48, 0x8B, 0xC6, 0x49, 0x8B, 0x73, 0x20, 0x49}},
-            {0x103C2E4, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74}},
-            {0xBDE174, {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x80, 0x79}},
-            {0xC17094, {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B}},
-        };
-        const auto &sites = win32::ubisoft(engine) ? ubisoft : steam;
-        for (const auto &site : sites) {
-            if (std::memcmp(reinterpret_cast<void *>(base + site.rva),
-                            site.bytes,
-                            sizeof(site.bytes))) {
-                return false;
-            }
+        auto *settings_ctor = game::find(engine, game::settings_created);
+        const bool ubi = !settings_ctor;
+        if (ubi) settings_ctor = game::find(engine, game::settings_created_ubi);
+        auto *settings_dtor = game::find(engine, ubi ? game::settings_destroyed_ubi : game::settings_destroyed);
+        auto *tick = game::find(engine, game::discovery_tick);
+        auto *load = game::find(engine, game::discovery_load);
+        auto *find = game::find(engine, game::discovery_find);
+        auto *create = game::find(engine, ubi ? game::markers_create_ubi : game::markers_create);
+        auto *pickups_ctor = game::find(engine, game::pickups_created);
+        auto *pickups_dtor = game::find(engine, game::pickups_destroyed);
+        auto *release = game::find(engine, ubi ? game::marker_release_ubi : game::marker_release);
+        auto *clear = game::find(engine, ubi ? game::marker_clear_ubi : game::marker_clear);
+        auto *manager = game::find(engine, game::discovery_manager);
+        if (!settings_ctor || !settings_dtor || !tick || !load || !find || !create ||
+            !pickups_ctor || !pickups_dtor || !release || !clear || !manager) {
+            return false;
         }
-        const auto &[settings_ctor, settings_dtor, tick, load, find, create,
-                     pickups_ctor, pickups_dtor, release, clear] = sites;
-        game               = {reinterpret_cast<decltype(game.load)>(base + load.rva),
-                              reinterpret_cast<decltype(game.find)>(base + find.rva),
-                              reinterpret_cast<decltype(game.create_markers)>(base + create.rva),
-                              reinterpret_cast<decltype(game.release)>(base + release.rva),
-                              reinterpret_cast<decltype(game.clear)>(base + clear.rva)};
-        settings_created   = safetyhook::create_mid(base + settings_ctor.rva, add_settings);
-        settings_destroyed = safetyhook::create_mid(base + settings_dtor.rva, remove_settings);
+        // Both settings methods install the same vtable. The pickups destructor
+        // installs the primary table before the secondary one at this + 0x60.
+        auto *settings_vft = game::world_relative(settings_ctor - 31);
+        auto *pickups_vft = game::world_relative(pickups_dtor + 30);
+        active_manager = reinterpret_cast<const Address *>(game::world_relative(manager));
+        if (settings_vft != game::world_relative(settings_dtor + (ubi ? 9 : 8)) ||
+            !win32::readable(settings_vft, sizeof(Address)) ||
+            !win32::readable(pickups_vft, sizeof(Address)) ||
+            !win32::readable(active_manager, sizeof(Address))) {
+            return false;
+        }
+        settings_table = reinterpret_cast<Address>(settings_vft);
+        pickups_table  = reinterpret_cast<Address>(pickups_vft);
+        api               = {reinterpret_cast<decltype(api.load)>(load),
+                              reinterpret_cast<decltype(api.find)>(find),
+                              reinterpret_cast<decltype(api.create_markers)>(create),
+                              reinterpret_cast<decltype(api.release)>(release),
+                              reinterpret_cast<decltype(api.clear)>(clear)};
+        settings_created   = safetyhook::create_mid(settings_ctor, add_settings);
+        settings_destroyed = safetyhook::create_mid(settings_dtor, remove_settings);
         if (gnomes) {
-            pickups_created   = safetyhook::create_mid(base + pickups_ctor.rva, add_pickups);
-            pickups_destroyed = safetyhook::create_mid(base + pickups_dtor.rva, remove_pickups);
+            pickups_created   = safetyhook::create_mid(pickups_ctor, add_pickups);
+            pickups_destroyed = safetyhook::create_mid(pickups_dtor, remove_pickups);
         }
         if (settings_created && settings_destroyed &&
             (!gnomes || (pickups_created && pickups_destroyed))) {
-            update = safetyhook::create_mid(base + tick.rva, on_update);
+            update = safetyhook::create_mid(tick, on_update);
         }
         if (!update) {
             settings_created.reset();
@@ -313,9 +307,7 @@ void hooks::install_collectibles(HMODULE engine, const Collectibles &config) noe
         return;
     }
     options = config;
-    base    = reinterpret_cast<Address>(engine);
-    if (!win32::supported_engine(engine) ||
-        !install_hooks(engine, options.enabled[std::to_underlying(Category::GnomeOutfit)])) {
+    if (!install_hooks(engine, options.enabled[std::to_underlying(Category::GnomeOutfit)])) {
         log::get()->warn("Could not install collectible map hooks. Skipping reveal.");
         return;
     }

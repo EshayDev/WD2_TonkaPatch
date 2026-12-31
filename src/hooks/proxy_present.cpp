@@ -26,6 +26,7 @@
 #include "hooks/fsr_fg.hpp"
 #include "hooks/streamline_fg.hpp"
 #include "hooks/xess_fg.hpp"
+#include "game/render_sites.hpp"
 #include "win32/image.hpp"
 
 // The game's side, one slot of shared textures per frame:
@@ -788,13 +789,8 @@ namespace proxy_present {
     void bind_pause_manager(HMODULE engine) {
         // Resolve the singleton from the focus-loss cleanup path, independent
         // of whether the background-play patch changed the earlier branch.
-        const auto offset = win32::plus(engine) ? 0x8985692 : win32::ubisoft(engine) ? 0x7B50E52 : 0x54AC1C3;
-        const auto *site = reinterpret_cast<const unsigned char *>(engine) + offset;
-        constexpr unsigned char array[] {0x48,0x8d,0x8f,0x98,0,0,0};
-        constexpr unsigned char size[] {0x4c,0x8b,0x87,0xa8,0,0,0};
-        if (!win32::supported_engine(engine) || !win32::readable(site, 41) ||
-            std::memcmp(site, "\x48\x8b\x3d", 3) || std::memcmp(site + 18, array, sizeof array) ||
-            std::memcmp(site + 34, size, sizeof size)) {
+        const auto *site = game::find(engine, game::pause_manager_slot);
+        if (!site) {
             log::get()->warn("Pause manager signature mismatch. Menu detection unavailable.");
             return;
         }

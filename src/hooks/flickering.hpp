@@ -2,5 +2,6 @@
 #include <Windows.h>
 
 namespace hooks {
-    void install_device_hooks(HMODULE engine, bool sky_enabled, bool dlss_enabled) noexcept;
+    // Returns whether scene capture was installed. The sky fix is independent.
+    bool install_device_hooks(HMODULE engine, bool sky_enabled, bool capture) noexcept;
 }

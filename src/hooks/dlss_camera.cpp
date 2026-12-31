@@ -6,13 +6,12 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <utility>
 
 #include <safetyhook/mid_hook.hpp>
 
 #include "logger.hpp"
-#include "win32/image.hpp"
+#include "game/render_sites.hpp"
 
 namespace {
     using hooks::dlss_camera::Jitter;
@@ -135,52 +134,14 @@ bool hooks::dlss_camera::camera_cut() noexcept {
 }
 
 bool hooks::dlss_camera::install(HMODULE engine, float ratio) noexcept {
-    if (!(ratio > 0 && ratio <= 1) || !win32::supported_engine(engine)) {
-        log::get()->warn("Unsupported engine or render ratio {}; leaving the camera unchanged", ratio);
+    if (!(ratio > 0 && ratio <= 1)) {
+        log::get()->warn("Unsupported render ratio {}; leaving the camera unchanged", ratio);
         return false;
     }
-    // clang-format off
-    // call GetOutputScalingFactor; cmp [rbx+0x1C8F], r15b; jne
-    constexpr unsigned char density[] {
-        0xe8, 0xde, 0x71, 0xb9, 0xff, 0x44, 0x38, 0xbb, 0x8f, 0x1c, 0x00, 0x00, 0x75, 0x78
-    };
-    constexpr unsigned char ubi_density[] {
-        0xe8, 0xa9, 0x37, 0x8b, 0xf5, 0x44, 0x38, 0xbb, 0x8f, 0x1c, 0x00, 0x00, 0x75, 0x72
-    };
-    constexpr unsigned char plus_density[] {
-        0xe8, 0x79, 0xa1, 0xcc, 0xf2, 0x44, 0x38, 0xbb, 0x8f, 0x1c, 0x00, 0x00, 0x75, 0x72
-    };
-    // lea r8, [rbp+0x950]; lea rdx, [rbp+0x50]; lea rcx, [rbp-0x58]; movaps xmm3, xmm9; call BuildCamera
-    constexpr unsigned char camera[] {
-        0x4c, 0x8d, 0x85, 0x50, 0x09, 0x00, 0x00, 0x48, 0x8d, 0x55, 0x50, 0x48, 0x8d, 0x4d, 0xa8,
-        0x41, 0x0f, 0x28, 0xd9, 0xe8, 0x23, 0x3f, 0xf4, 0xff
-    };
-    constexpr unsigned char ubi_camera[] {
-        0x4c, 0x8d, 0x85, 0x50, 0x09, 0x00, 0x00, 0x48, 0x8d, 0x55, 0x50, 0x48, 0x8d, 0x4d, 0xa8,
-        0x41, 0x0f, 0x28, 0xd9, 0xe8, 0xc9, 0xcd, 0xca, 0xf5
-    };
-    constexpr unsigned char plus_camera[] {
-        0x4c, 0x8d, 0x85, 0x50, 0x09, 0x00, 0x00, 0x48, 0x8d, 0x55, 0x50, 0x48, 0x8d, 0x4d, 0xa8,
-        0x41, 0x0f, 0x28, 0xd9, 0xe8, 0x09, 0x38, 0x0d, 0xf3
-    };
-    // cmp [rbp+0x948], r13b; jne; cmp [rbp+0x940], r13b; je
-    constexpr unsigned char history[] {
-        0x44, 0x38, 0xad, 0x48, 0x09, 0x00, 0x00, 0x75, 0x0d,
-        0x44, 0x38, 0xad, 0x40, 0x09, 0x00, 0x00, 0x0f, 0x84, 0x8d, 0x00, 0x00, 0x00
-    };
-    // clang-format on
-    auto      *base    = reinterpret_cast<unsigned char *>(engine);
-    const auto matches = [base](std::uintptr_t rva, const auto &bytes) {
-        return win32::readable(base + rva, sizeof(bytes)) &&
-               !std::memcmp(base + rva, bytes, sizeof(bytes));
-    };
-    const bool ubi = win32::ubisoft(engine);
-    const bool plus = win32::plus(engine);
-    const auto density_site = plus ? 0xEEA46E2 : ubi ? 0xC2BB0B2 : 0x6D6F14D;
-    const auto camera_site = plus ? 0xEDD2E6F : ubi ? 0xC1F98AF : 0x6D29AD5;
-    const auto history_site = plus ? 0xEDD2FF9 : ubi ? 0xC1F9A39 : 0x6D29C5F;
-    if (!matches(density_site, plus ? plus_density : ubi ? ubi_density : density) ||
-        !matches(camera_site, plus ? plus_camera : ubi ? ubi_camera : camera) || !matches(history_site, history)) {
+    auto *density_site = game::find(engine, game::render_density);
+    auto *camera_site  = game::find(engine, game::scene_camera);
+    auto *history_site = game::find(engine, game::view_history);
+    if (!density_site || !camera_site || !history_site) {
         log::get()->warn("Camera signature mismatch; leaving the camera unchanged");
         return false;
     }
@@ -190,8 +151,8 @@ bool hooks::dlss_camera::install(HMODULE engine, float ratio) noexcept {
 
     static MidHook density_hook, camera_hook;
     static MidHook view_hook;
-    auto scale  = MidHook::create(base + density_site + 5, &set_density, MidHook::StartDisabled);
-    auto jitter = MidHook::create(base + camera_site + 0x13, &jitter_scene, MidHook::StartDisabled);
+    auto scale  = MidHook::create(density_site, &set_density, MidHook::StartDisabled);
+    auto jitter = MidHook::create(camera_site, &jitter_scene, MidHook::StartDisabled);
     if (!scale || !jitter || !scale->enable() || !jitter->enable()) {
         log::get()->error("Could not hook the scene camera");
         return false; // Destroying the local hooks restores any bytes already patched.
@@ -199,7 +160,7 @@ bool hooks::dlss_camera::install(HMODULE engine, float ratio) noexcept {
     density_hook = std::move(*scale);
     camera_hook  = std::move(*jitter);
     if (proxy_present::enabled || dlss::method == dlss::Method::fsr) {
-        auto capture = MidHook::create(base + history_site, &capture_view);
+        auto capture = MidHook::create(history_site, &capture_view);
         if (capture) view_hook = std::move(*capture);
         else {
             log::get()->warn("Could not capture the scene camera. Skipping Frame Generation.");

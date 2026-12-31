@@ -1,6 +1,6 @@
 #include "hooks/cpu_limit.hpp"
 #include "logger.hpp"
-#include "win32/image.hpp"
+#include "game/world_sites.hpp"
 
 #include <bit>
 #include <safetyhook/mid_hook.hpp>
@@ -48,18 +48,10 @@ namespace {
 }
 
 void hooks::install_upnp_affinity(HMODULE engine) noexcept {
-    if (!win32::ubisoft(engine)) return;
-    // PunchClientUpnpThread: after mov r9d,[rbp+18h], before StartThread.
-    constexpr unsigned char signature[] {
-        0x48,0x8B,0x45,0x67,0x45,0x8B,0x4D,0x18,0x8B,0x90,0xD8,0,0,0,
-        0x41,0xB8,0,0,2,0,0x48,0x89,0xC1,0xE8};
-    auto *site = reinterpret_cast<unsigned char *>(engine) +
-                 (win32::plus(engine) ? 0x174070E5 : 0x12F3D2F5);
-    if (!win32::readable(site, sizeof signature) || std::memcmp(site, signature, sizeof signature)) {
-        log::get("hooks.cpu_limit")->warn("UPnP worker signature mismatch");
-        return;
-    }
-    auto hook = safetyhook::MidHook::create(site + 8, constrain_worker);
+    // Only the Ubisoft worker passes an explicit affinity at this call.
+    auto *site = game::find(engine, game::upnp_worker);
+    if (!site) return;
+    auto hook = safetyhook::MidHook::create(site, constrain_worker);
     if (hook) upnp = std::move(*hook);
     else log::get("hooks.cpu_limit")->warn("Cannot hook UPnP worker affinity");
 }

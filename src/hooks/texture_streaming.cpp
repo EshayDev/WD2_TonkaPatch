@@ -1,4 +1,5 @@
 #include "hooks/texture_streaming.hpp"
+#include "game/world_sites.hpp"
 #include "logger.hpp"
 #include "win32/image.hpp"
 
@@ -11,23 +12,23 @@ namespace {
     using safetyhook::MidHook;
     using namespace hooks::texture_streaming;
 
-    struct Layout {
-        unsigned phase, item, callback, caller, texture, frame, size_load;
-        uint64_t phase_bytes, after_phase, item_bytes, call_bytes, method_bytes;
-    };
-    // Ubisoft vtables contain a thunk rather than the texture handler body.
-    constexpr Layout steam {
-        0x68A659A, 0x689C044, 0x689B7B0, 0x689AD83, 0x6E4DD60, 0x689BF0C, 0x689BCC5,
-        0x4c8d48ffff4721e8, 0xa615ff60244c8d48, 0xff41f0fffffb87e8, 0x00116de820244488, 0xe50d8b4c38ec8348
-    };
-    constexpr Layout uplay {
-        0xAF8BF3A, 0xAF3E39C, 0xAF3C3E0, 0xAF3A58D, 0x2077760, 0xAF3E24C, 0xAF3D0D2,
-        0x4c8d48f6b7e1b1e8, 0xce15ff60244c8d48, 0xff41f0f6bccbcfe8, 0xbd0ce3e820244488, 0xcccccc0aa8833be9
-    };
-    constexpr Layout plus {
-        0xD7C062A, 0xD769B9C, 0xD767D10, 0xD765BDD, 0x2077760, 0xD769A4C, 0xD769232,
-        0x4c8d48f4349ac1e8, 0xde15ff60244c8d48, 0xff41f0f43a13cfe8, 0x3a5693e820244488, 0xcccccc0d4026fbe9
-    };
+    // The vtable points directly at the handler on Steam and at a jump
+    // thunk on Ubisoft. Compare callbacks against the actual slot value.
+    auto texture_handler(HMODULE engine) -> BYTE * {
+        auto *ref = game::find(engine, game::texture_table);
+        if (!ref) return nullptr;
+        auto **slot = reinterpret_cast<BYTE **>(game::world_relative(ref) + 0x138);
+        if (!win32::readable(slot, sizeof(*slot))) return nullptr;
+        auto *method = *slot;
+        if (!win32::readable(method, 5)) return nullptr;
+        auto *body = *method == 0xE9 ? game::world_relative(method + 1) : method;
+        constexpr BYTE prologue[] {0x48, 0x83, 0xEC, 0x38, 0x4C, 0x8B, 0x0D};
+        constexpr BYTE arguments[] {0xC7, 0x44, 0x24, 0x20, 2, 0, 0, 0, 0x4D, 0x8B, 0x89, 0xE0, 0, 0, 0};
+        if (!win32::readable(body, 11 + sizeof(arguments)) ||
+            std::memcmp(body, prologue, sizeof(prologue)) ||
+            std::memcmp(body + 11, arguments, sizeof(arguments))) return nullptr;
+        return method;
+    }
     std::array<MidHook, 5> installed;
     const std::atomic<unsigned> *camera {};
     uintptr_t middle_return {}, texture_callback {};
@@ -88,40 +89,39 @@ namespace {
 }
 
 bool hooks::texture_streaming::install(HMODULE engine, const std::atomic<unsigned> &context, unsigned limit) noexcept {
-    if (!win32::supported_engine(engine) || !limit || limit > 5) return false;
-    const auto &s = win32::plus(engine) ? plus : win32::ubisoft(engine) ? uplay : steam;
-    auto *base = reinterpret_cast<unsigned char *>(engine);
+    if (!limit || limit > 5) return false;
     auto logger = log::get("hooks.texture_streaming");
-    struct Guard { unsigned rva; uint64_t bytes; };
-    const Guard guards[] {
-        {s.phase - 8, 0xf189482024548d48}, {s.phase, s.phase_bytes}, {s.phase + 5, s.after_phase},
-        {s.item, s.item_bytes}, {s.item + 5, 0x4c8d48240cff41f0}, {s.callback, 0xc7890000013890ff},
-        {s.caller - 17, 0x00000005282444c7}, {s.caller - 9, s.call_bytes},
-        {s.frame, 0xf0ec8148b1688d48}, {s.size_load, 0x4800000088878b44},
-        {s.item + 0x49, 0x753b057400777d80}, {s.item + 0x51, 0x4818c383484d7f7f},
-        {s.item + 0xA1, 0xaaabba49187b8d48}, {s.texture, s.method_bytes}
-    };
-    for (const auto &guard : guards) {
-        if (!win32::readable(base + guard.rva, 8) || std::memcmp(base + guard.rva, &guard.bytes, 8)) {
-            logger->warn("Texture streaming signature mismatch at {:x}", guard.rva);
-            return false;
-        }
+    auto *phase = game::find(engine, game::stream_phase);
+    auto *item = game::find(engine, game::stream_item);
+    auto *dispatch = game::find(engine, game::stream_callback);
+    auto *caller = game::find(engine, game::stream_middle);
+    auto *texture = texture_handler(engine);
+    // Check the loop's stack arguments, stride and cleanup before changing its limit.
+    constexpr BYTE stop[] {0x80, 0x7D, 0x77, 0, 0x74, 5, 0x3B, 0x75, 0x7F, 0x7F, 0x4D, 0x48, 0x83, 0xC3, 0x18, 0x48};
+    constexpr BYTE cleanup[] {0x48, 0x8D, 0x7B, 0x18, 0x49, 0xBA, 0xAB, 0xAA};
+    if (!phase || !item || !dispatch || !caller || !texture ||
+        !game::find(engine, game::stream_frame) || !game::find(engine, game::stream_size) ||
+        !win32::readable(item, 0xA1 + sizeof(cleanup)) ||
+        std::memcmp(item + 0x49, stop, sizeof(stop)) ||
+        std::memcmp(item + 0xA1, cleanup, sizeof(cleanup))) {
+        logger->warn("Texture streaming signature mismatch");
+        return false;
     }
     camera = &context;
-    texture_callback = reinterpret_cast<uintptr_t>(base + s.texture);
-    middle_return = reinterpret_cast<uintptr_t>(base + s.caller);
+    texture_callback = reinterpret_cast<uintptr_t>(texture);
+    middle_return = reinterpret_cast<uintptr_t>(caller);
     batch_limit = limit;
     // Arm the phase entry last so partial installation cannot change a batch.
-    struct Site { unsigned rva; void (*fn)(Context &); };
+    struct Site { BYTE *address; void (*fn)(Context &); };
     const Site sites[] {
-        {s.item, begin_item}, {s.item + 5, end_item}, {s.callback, callback},
-        {s.phase + 5, end_phase}, {s.phase, begin_phase}
+        {item, begin_item}, {item + 5, end_item}, {dispatch, callback},
+        {phase + 5, end_phase}, {phase, begin_phase}
     };
     decltype(installed) pending;
     for (size_t i = 0; i < pending.size(); ++i) {
-        auto hook = MidHook::create(base + sites[i].rva, sites[i].fn);
+        auto hook = MidHook::create(sites[i].address, sites[i].fn);
         if (!hook) {
-            logger->warn("Cannot install texture streaming hook at {:x}", sites[i].rva);
+            logger->warn("Cannot install texture streaming hook at {}", static_cast<void *>(sites[i].address));
             return false;
         }
         pending[i] = std::move(*hook);

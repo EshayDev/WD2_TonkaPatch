@@ -2,11 +2,12 @@
 #include "hooks/hacking_policy.hpp"
 #include "hooks/stick_filter.hpp"
 #include "logger.hpp"
-#include "win32/image.hpp"
+#include "game/control_sites.hpp"
 
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <mutex>
 #include <utility>
 #include <Xinput.h>
@@ -148,51 +149,36 @@ namespace {
 void hooks::install_controller_input(HMODULE engine, ControllerMovement settings, bool hacking_fix,
                                      ControllerCamera camera) noexcept {
     auto logger = log::get("hooks.controller");
-    if (!win32::supported_engine(engine)) {
-        logger->warn("Unsupported build. Keeping original controller movement.");
-        return;
-    }
-    const bool ubi = win32::ubisoft(engine);
     walking = settings;
     fix_hacking = hacking_fix;
     if (walking.enabled && !filter.init(engine)) {
-        logger->warn("Movement helper signature mismatch at {:x}", filter.mismatch_rva());
+        logger->warn("Movement helper signature mismatch");
         walking.enabled = false;
         if (!fix_hacking && !camera.enabled) return;
     }
     struct Site {
-        int rva;
+        game::Site signature;
         void (*callback)(Context &);
-        std::array<unsigned char, 16> signature;
     };
-    const Site pad_site {win32::plus(engine) ? 0xD90938C : ubi ? 0xB0AE14C : 0x68D98EC, poll,
-                         {0x8B,7,0xC7,0x83,0x6C,3,0,0,0x2C,1,0,0,0x39,0x83,0x80,1}};
-    const Site camera_site {ubi ? 0x8FAF77 : 0x52EB8A8, look,
-                            {0x48,0x81,0xBB,0x38,1,0,0,0xFC,0,0,0,0xF3,0x0F,0x11,0x83,0x34}};
+    const Site pad_site {game::pad_poll, poll};
+    const Site camera_site {game::pad_camera, look};
     const Site sites[] {
-        {ubi ? 0xF626CA : 0x5C4CC6B, reset,
-         {0xF3,0x0F,0x11,0x80,0xB4,7,0,0,0xF3,0x0F,0x11,0x88,0xB8,7,0,0}},
-        {ubi ? 0xF66A0F : 0x5C51157, clear,
-         {0xF3,0x0F,0x11,0x87,0xB4,7,0,0,0xF3,0x0F,0x11,0x8F,0xB8,7,0,0}},
-        {ubi ? 0xF59583 : 0x5C43459, movement_event,
-         {0xF3,0x0F,0x11,0x88,0xB4,7,0,0,0xF3,0x0F,0x11,0x90,0xB8,7,0,0}},
-        ubi ? Site{0x41FC8A, consume, {0xF3,0x0F,0x11,0x87,0x90,1,0,0,0xE8,0x35,0x9E,0x8D,1,0x8B,8,0x89}}
-            : Site{0x4DD4891, consume, {0xF3,0x0F,0x11,0x87,0x90,1,0,0,0xE8,0x94,0x43,0xCD,1,0x8B,8,0x89}},
-        ubi ? Site{0x3C0944, on_foot, {0xE8,3,0x9B,5,0,0x48,0x8B,0xCB,0x0F,0x28,0xCE,0xE8,0x1C,0xAD,5,0}}
-            : Site{0x4D726C2, on_foot, {0xE8,0x5D,0xC7,5,0,0x48,0x89,0xD9,0x0F,0x28,0xCE,0xE8,0xDE,0xD9,5,0}},
-        {ubi ? 0xF78617 : 0x5C635FA, axes,
-         {0xF3,0x0F,0x11,0x4D,0xB0,0xF3,0x0F,0x11,0x45,0xB4,0x38,0x9F,0xF9,5,0,0}},
+        {game::pad_reset, reset},
+        {game::pad_clear, clear},
+        {game::pad_event, movement_event},
+        {game::pad_consume, consume},
+        {game::pad_foot, on_foot},
+        {game::pad_axes, axes},
     };
-    auto *base = reinterpret_cast<unsigned char *>(engine);
     const auto install = [&](const Site &site, MidHook &target) {
-        if (!win32::readable(base + site.rva, site.signature.size()) ||
-            std::memcmp(base + site.rva, site.signature.data(), site.signature.size())) {
-            logger->warn("Controller signature mismatch at {:x}", site.rva);
+        auto *address = game::find(engine, site.signature);
+        if (!address) {
+            logger->warn("Controller signature mismatch");
             return false;
         }
-        auto hook = MidHook::create(base + site.rva, site.callback);
+        auto hook = MidHook::create(address, site.callback);
         if (!hook) {
-            logger->warn("Cannot install controller hook at {:x}", site.rva);
+            logger->warn("Cannot install controller hook at {}", static_cast<void *>(address));
             return false;
         }
         target = std::move(*hook);

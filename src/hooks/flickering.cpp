@@ -8,11 +8,11 @@
 
 #include "hooks/sky_shader.hpp"
 #include "logger.hpp"
-#include "win32/image.hpp"
+#include "game/addresses.hpp"
 
 namespace {
     bool fix_sky {};
-    bool use_dlss {};
+    std::atomic<bool> use_dlss {};
     using CreateShader = HRESULT(STDMETHODCALLTYPE *)(ID3D11Device *, const void *, SIZE_T,
                                                      ID3D11ClassLinkage *, ID3D11ComputeShader **);
     decltype(&D3D11CreateDevice) create_device {};
@@ -100,34 +100,51 @@ namespace {
     }
 } // namespace
 
-void hooks::install_device_hooks(HMODULE engine, bool sky_enabled, bool dlss_enabled) noexcept {
-    fix_sky = sky_enabled;
-    use_dlss = dlss_enabled;
+bool hooks::install_device_hooks(HMODULE engine, bool sky_enabled, bool capture) noexcept {
     // Redirect only Disrupt's D3D11CreateDevice import.
-    if (!win32::supported_engine(engine)) {
-        log::get()->warn("Unsupported Disrupt build");
-        return;
+    auto **slot = game::import_slot(engine, game::create_device_call);
+    if (!slot) {
+        log::get()->warn("D3D11CreateDevice import signature mismatch");
+        return false;
     }
-    const auto rva = win32::ubisoft(engine) ? 0x34FBA30 : 0x8443B10;
-    auto **slot = reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(engine) + rva);
-    const auto d3d = GetModuleHandleW(L"d3d11.dll");
-    const auto target = d3d ? GetProcAddress(d3d, "D3D11CreateDevice") : nullptr;
-    if (!target || !win32::readable(slot, sizeof(void *)) ||
-        *slot != reinterpret_cast<void *>(target)) {
-        log::get()->warn("D3D11CreateDevice import unresolved or already redirected");
-        return;
+    const std::scoped_lock lock(device_mutex);
+    if (create_device) return use_dlss.load();
+    auto *hook = reinterpret_cast<void *>(&on_device);
+    auto *target = *slot;
+    // An overlay may already own the import, including via a private trampoline.
+    MEMORY_BASIC_INFORMATION page {};
+    constexpr DWORD executable = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    if (!target || target == hook || !VirtualQuery(target, &page, sizeof(page)) ||
+        page.State != MEM_COMMIT || (page.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+        !(page.Protect & executable)) {
+        log::get()->warn("D3D11CreateDevice import unresolved or not callable");
+        return false;
     }
     // Both the import and the COM vtable can be used until process shutdown.
     HMODULE pinned {};
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                             reinterpret_cast<LPCWSTR>(&on_device), &pinned)) {
         log::get()->warn("Could not keep shader callbacks resident");
-        return;
+        return false;
     }
+    fix_sky = sky_enabled;
     create_device = reinterpret_cast<decltype(create_device)>(target);
-    if (redirect(slot, reinterpret_cast<void *>(target), reinterpret_cast<void *>(&on_device))) {
-        log::get()->info("Waiting for D3D11 device");
-    } else {
+    if (!redirect(slot, target, hook)) {
+        create_device = nullptr;
         log::get()->warn("Could not redirect D3D11CreateDevice");
+        return false;
     }
+    const auto d3d = GetModuleHandleW(L"d3d11.dll");
+    if (d3d && target != reinterpret_cast<void *>(GetProcAddress(d3d, "D3D11CreateDevice")))
+        log::get()->info("Chaining existing D3D11CreateDevice hook");
+
+    // Install before RunGameEx. Never scale the camera without a device hook.
+    use_dlss = capture && dlss::install(engine);
+    if (!sky_enabled && !use_dlss) {
+        if (!redirect(slot, hook, target))
+            log::get()->warn("D3D11CreateDevice changed during rollback; leaving the chain intact");
+        return false;
+    }
+    log::get()->info("Waiting for D3D11 device");
+    return use_dlss.load();
 }

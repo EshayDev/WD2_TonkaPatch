@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(WD2_TonkaPatch VERSION 0.4.0 LANGUAGES CXX RC)
+project(WD2_TonkaPatch VERSION 0.4.1 LANGUAGES CXX RC)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "WD2_TonkaPatch requires Windows x64")
@@ -30,6 +30,7 @@ set(PLUGIN_NAME "${PROJECT_NAME}")
 configure_file(src/resources/version.rc.in generated/version.rc @ONLY)
 configure_file(cmake/notices.rc.in generated/notices.rc @ONLY)
 add_library(${PROJECT_NAME} SHARED src/dllmain.cpp src/logger.cpp src/hooks/intro_skip.cpp
+    src/game/addresses.cpp
     src/dlc/merge.cpp src/dlc/profile.cpp
     src/hooks/flickering.cpp
     src/hooks/background_play.cpp
@@ -100,6 +101,10 @@ if(WD2_SKY_DIR)
 endif()
 if(WD2_ENGINE)
     enable_testing()
+    add_executable(address-check tools/address-check.cpp src/game/addresses.cpp)
+    target_include_directories(address-check PRIVATE src)
+    set_target_properties(address-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/checks")
+    add_test(NAME engine-addresses COMMAND address-check "${WD2_ENGINE}")
     add_executable(af-check tools/af-check.cpp)
     add_executable(dlc-check tools/dlc-check.cpp src/dlc/merge.cpp src/dlc/profile.cpp)
     target_link_libraries(dlc-check PRIVATE runtimeobject)
@@ -162,6 +167,7 @@ if(WD2_ENGINE)
                           triggers-only triggers-mismatch triggers-zero
                           af-only af-mismatch flip-only flip-mismatch collectibles-only gnomes-only
                           dlss-only dlss-mismatch fg fg-mismatch fg-no-flip fg-no-dlss
+                          sr-iat-overlay sr-iat-invalid sr-iat-null
                           sr-custom sr-invalid sr-min sr-rounded sr-below sr-above sr-native sr-decimal
                           sr-fsr sr-xess sr-mixed fg-native)
         add_test(NAME ${mode} COMMAND "${local_bin}/WatchDogs2.exe"

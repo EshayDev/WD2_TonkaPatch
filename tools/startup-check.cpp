@@ -12,6 +12,22 @@
 #include <string_view>
 
 #include <Windows.h>
+#include <d3d11.h>
+
+namespace {
+    unsigned overlay_calls {};
+    decltype(&D3D11CreateDevice) system_device {};
+
+    HRESULT WINAPI overlay_device(IDXGIAdapter *, D3D_DRIVER_TYPE type, HMODULE, UINT flags,
+                                  const D3D_FEATURE_LEVEL *, UINT, UINT sdk, ID3D11Device **out,
+                                  D3D_FEATURE_LEVEL *, ID3D11DeviceContext **) {
+        ++overlay_calls;
+        if (type == D3D_DRIVER_TYPE_WARP)
+            return system_device(nullptr, type, nullptr, flags, nullptr, 0, sdk, out, nullptr, nullptr);
+        return type == D3D_DRIVER_TYPE_HARDWARE && flags == D3D11_CREATE_DEVICE_BGRA_SUPPORT &&
+                       sdk == D3D11_SDK_VERSION ? E_ABORT : E_INVALIDARG;
+    }
+}
 
 int wmain(int argc, wchar_t **argv) {
     if (argc != 4 && argc != 5) {
@@ -19,6 +35,7 @@ int wmain(int argc, wchar_t **argv) {
     }
     namespace fs                 = std::filesystem;
     const std::wstring_view mode = argv[3];
+    const bool overlay = mode == L"sr-iat-overlay";
     const bool early_defaults = mode == L"early" || mode.starts_with(L"protected");
     const bool movement = mode.starts_with(L"movement-");
     const bool hacking = mode == L"hacking-only" || mode == L"hacking-mismatch";
@@ -30,8 +47,8 @@ int wmain(int argc, wchar_t **argv) {
     const bool center = mode == L"center-only" || mode == L"center-mismatch";
     const bool pacing = mode == L"pacing-only" || mode == L"pacing-mismatch" || mode == L"pacing-invalid";
     const bool driving_camera = driving_fov || center || pacing;
-    const bool wide = mode.starts_with(L"ultrawide-");
-    const bool background = mode.starts_with(L"background-");
+    const bool wide = overlay || mode.starts_with(L"ultrawide-");
+    const bool background = overlay || mode.starts_with(L"background-");
     const bool triggers = mode.starts_with(L"triggers-");
     const bool cpu = mode.starts_with(L"cpu-");
     DWORD_PTR original {}, system {};
@@ -43,8 +60,8 @@ int wmain(int argc, wchar_t **argv) {
     }
     const bool silent = mode == L"silent";
     const bool dlc = mode == L"dlc-only";
-    const bool af = mode == L"af-only" || mode == L"af-mismatch";
-    const bool modern_fg = mode == L"fg-native" || mode == L"sr-mixed";
+    const bool af = overlay || mode == L"af-only" || mode == L"af-mismatch";
+    const bool modern_fg = overlay || mode == L"fg-native" || mode == L"sr-mixed";
     const bool fg = modern_fg || mode == L"fg" || mode == L"fg-mismatch" || mode == L"fg-no-flip" || mode == L"fg-no-dlss";
     const bool flip = mode == L"flip-only" || mode == L"flip-mismatch" || (fg && mode != L"fg-no-flip");
     const bool reveal = mode == L"collectibles-only" || mode == L"gnomes-only";
@@ -102,6 +119,7 @@ int wmain(int argc, wchar_t **argv) {
         << (mode == L"steering-invalid" ? "\nDeadZone=-1" : "")
         << "\n[DLSS]\nMode=" << (dlss ? "Quality" : "Off")
         << (mode == L"sr-custom" ? "\n[Upscaling]\nMethod=DLSS\nMode=Quality\nRenderScale=0.75\nDLSSPreset=k" :
+            overlay ? "\n[Upscaling]\nMethod=DLSS\nMode=Quality\n[Frame Generation]\nMode=DLSS" :
             mode == L"sr-min" ? "\n[Upscaling]\nMethod=DLSS\nMode=Native\nRenderScale=0.33" :
             mode == L"sr-rounded" ? "\n[Upscaling]\nMethod=DLSS\nMode=Quality\nRenderScale=0.333" :
             mode == L"sr-below" ? "\n[Upscaling]\nMethod=DLSS\nMode=Balanced\nRenderScale=0.329" :
@@ -117,7 +135,7 @@ int wmain(int argc, wchar_t **argv) {
         << "\n[Collectibles Reveal]\nMoneyBags=" << (mode == L"collectibles-only" ? "true" : "false")
         << "\nGnomeOutfit=" << (mode == L"gnomes-only" ? 1 : 0)
         << "\n[Flip Model]\nEnabled=" << (flip || protected_session ? "true" : "false")
-        << "\n[Flickering Fix]\nEnabled=false\n[Anisotropic Filtering]\nEnabled="
+        << "\n[Flickering Fix]\nEnabled=" << (overlay ? "true" : "false") << "\n[Anisotropic Filtering]\nEnabled="
         << (af ? "true" : "false") << '\n';
 
     const bool early = mode == L"early" || mode == L"protected-late";
@@ -168,10 +186,23 @@ int wmain(int argc, wchar_t **argv) {
         if (!VirtualProtect(command, sizeof(*command), old, &ignored)) return 41;
     }
     auto **device = reinterpret_cast<FARPROC *>(base + (ubi ? 0x34FBA30 : 0x8443B10));
+    const bool invalid_import = mode == L"sr-iat-invalid" || mode == L"sr-iat-null";
     FARPROC create_device {};
     if (dlss) {
         const auto d3d = LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!d3d || !(create_device = GetProcAddress(d3d, "D3D11CreateDevice"))) return 36;
+        if (overlay) {
+            // Simulate a repack with unchanged code and an unknown timestamp.
+            DWORD old {}, ignored {};
+            auto *stamp = &nt->FileHeader.TimeDateStamp;
+            if (!VirtualProtect(stamp, sizeof(*stamp), PAGE_READWRITE, &old)) return 78;
+            *stamp = 0;
+            if (!VirtualProtect(stamp, sizeof(*stamp), old, &ignored)) return 79;
+            system_device = reinterpret_cast<decltype(system_device)>(create_device);
+            create_device = reinterpret_cast<FARPROC>(&overlay_device);
+        }
+        // A readable data address is not a callable import.
+        if (invalid_import) create_device = mode == L"sr-iat-null" ? nullptr : reinterpret_cast<FARPROC>(&overlay_calls);
         DWORD old {}, ignored {};
         if (!VirtualProtect(device, sizeof(*device), PAGE_READWRITE, &old)) return 37;
         *device = create_device;
@@ -260,7 +291,18 @@ int wmain(int argc, wchar_t **argv) {
     if (current != expected) return 32;
     if (ubi && (base[plus ? 0x174070ED : 0x12F3D2FD] == 0xE9) !=
                    (cpu && mode != L"cpu-invalid")) return 40;
-    if (dlss && ((*device == create_device) != mismatch || !*device)) return 39;
+    if (dlss && ((*device == create_device) != (mismatch || invalid_import) || (!invalid_import && !*device))) return 39;
+    if (overlay) {
+        const auto chained = reinterpret_cast<decltype(&D3D11CreateDevice)>(*device);
+        const auto hr = chained(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                nullptr, 0, D3D11_SDK_VERSION, nullptr, nullptr, nullptr);
+        if (hr != E_ABORT || overlay_calls != 1) return 73;
+        ID3D11Device *warp {};
+        if (FAILED(chained(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                           D3D11_SDK_VERSION, &warp, nullptr, nullptr)) || !warp) return 75;
+        warp->Release();
+        if (overlay_calls != 2) return 76;
+    }
     if (!ubi) for (auto rva : {0x7197D50, 0x6ABB5F0, 0x6ABB2F0, 0x6ABB1D0})
         if (base[rva] == 0xE9) return 21;
     const bool keep_running = defaults || (background && !mismatch);
@@ -299,7 +341,7 @@ int wmain(int argc, wchar_t **argv) {
     for (auto site : steering_sites)
         if ((base[site] == 0xE9) != (defaults || (steering && !mismatch))) return 45;
     for (auto rva : render) {
-        if ((base[rva] == 0xE9) != (dlss && !mismatch)) {
+        if ((base[rva] == 0xE9) != (dlss && !mismatch && !invalid_import)) {
             std::printf("Unexpected DLSS hook state at RVA %x.\n", rva);
             return 19;
         }
@@ -317,7 +359,7 @@ int wmain(int argc, wchar_t **argv) {
         }
     }
     for (const auto rva : samplers) {
-        if (base[rva] != (mode == L"af-only" ? 0xE9 : 0x48)) {
+        if (base[rva] != (af && !mismatch ? 0xE9 : 0x48)) {
             std::printf("Unexpected sampler hook state at RVA %x.\n", rva);
             return 16;
         }
@@ -335,6 +377,9 @@ int wmain(int argc, wchar_t **argv) {
     }
     std::ifstream log_file(log_path);
     const std::string lines(std::istreambuf_iterator<char>(log_file), {});
+    if (invalid_import && lines.contains("Scene camera:")) return 74;
+    if (overlay && (!lines.contains("Watching D3D11 compute shader creation") ||
+                    !lines.contains("Watching D3D11 scene submission"))) return 77;
     if (lines.contains("[dlc]") != dlc) return 33;
     if ((defaults || mode == L"walking-invalid") &&
         !lines.contains("Controller movement: 10% dead zone, exponent 4")) return 48;
@@ -371,7 +416,7 @@ int wmain(int argc, wchar_t **argv) {
     if (silent ? lines != "previous session"
                : lines.contains("previous session") ||
                      !lines.contains("[src.dllmain] [info] WD2_TonkaPatch v") ||
-                     !lines.contains("Flickering Fix: false") ||
+                     !lines.contains(overlay ? "Flickering Fix: true" : "Flickering Fix: false") ||
                      (!dlss && lines.contains("D3D11CreateDevice"))) {
         return 12;
     }

@@ -24,7 +24,7 @@
 #include "hooks/collectibles.hpp"
 #include "hooks/dlss.hpp"
 #include "logger.hpp"
-#include "win32/image.hpp"
+#include "game/addresses.hpp"
 #include "dlc/merge.hpp"
 #include "dlc/profile.hpp"
 
@@ -48,7 +48,6 @@ namespace {
     bool force_af {};
     bool flip_model {};
     bool allow_tearing {};
-    bool capture_enabled {};
     hooks::Collectibles collectibles {};
     using Resolver = decltype(&GetProcAddress);
     Resolver *resolver_slot {};
@@ -259,13 +258,11 @@ namespace {
             return;
         }
         const auto client = GetModuleHandleW(L"uplay_r1_loader64.dll");
-        if (!client || !win32::supported_engine(engine)) throw std::runtime_error("Unsupported client or engine");
-        const bool ubi = win32::ubisoft(engine);
-        auto *base = reinterpret_cast<unsigned char *>(engine);
-        auto bind = [&]<class Fn>(Fn &original, Fn replacement, DWORD rva, const char *name) {
-            auto slot = reinterpret_cast<Fn *>(base + rva);
+        if (!client) throw std::runtime_error("Unsupported client");
+        auto bind = [&]<class Fn>(Fn &original, Fn replacement, game::Site site, const char *name) {
+            auto slot = reinterpret_cast<Fn *>(game::import_slot(engine, site));
             original = reinterpret_cast<Fn>(GetProcAddress(client, name));
-            if (!original || !win32::readable(slot, sizeof(Fn)) || *slot != original ||
+            if (!original || !slot || *slot != original ||
                 !replace_import(slot, original, replacement))
                 throw std::runtime_error(std::string("Cannot intercept ") + name);
         };
@@ -274,20 +271,17 @@ namespace {
             current_account = reinterpret_cast<Account>(GetProcAddress(client, "UPLAY_USER_GetAccountIdUtf8"));
             if (!current_account) throw std::runtime_error("Ubisoft account API unavailable");
         }
-        bind(start_client, start_game, ubi ? 0x34FBB48 : 0x8443C98, "UPLAY_Start");
+        bind(start_client, start_game, game::start_call, "UPLAY_Start");
         if (!local) {
             // The account is available after sign-in, before the first save request.
-            bind(list_saves, list_profiles, ubi ? 0x34FBBE8 : 0x8443D48, "UPLAY_SAVE_GetSavegames");
-            bind(open_save, open_profile, ubi ? 0x34FBBD8 : 0x8443D58, "UPLAY_SAVE_Open");
+            bind(list_saves, list_profiles, game::list_saves_call, "UPLAY_SAVE_GetSavegames");
+            bind(open_save, open_profile, game::open_save_call, "UPLAY_SAVE_Open");
         }
     }
 
     void install(HMODULE engine) noexcept {
-        const char *build = !win32::supported_engine(engine) ? "unknown" :
-                            win32::plus(engine) ? "Ubisoft+" :
-                            win32::ubisoft(engine) ? "Ubisoft Connect" : "Steam";
-        log::get()->info("Disrupt_64.dll at {} ({})", static_cast<void *>(engine), build);
-        if (win32::supported_engine(engine) && !GetModuleHandleW(L"EasyAntiCheat_x64.dll"))
+        log::get()->info("Disrupt_64.dll at {}", static_cast<void *>(engine));
+        if (!GetModuleHandleW(L"EasyAntiCheat_x64.dll"))
             ensure_launcher_argument(engine);
         if (unlock_dlc) {
             try {
@@ -322,18 +316,19 @@ namespace {
             log::get()->warn("Frame Generation requires Flip Model");
             proxy_present::enabled = false;
         }
-        capture_enabled = hooks::dlss::method != hooks::dlss::Method::off || proxy_present::enabled;
-        if (capture_enabled) capture_enabled = hooks::dlss::install(engine);
-        if (!capture_enabled) proxy_present::enabled = false;
+        const bool capture = hooks::dlss::method != hooks::dlss::Method::off || proxy_present::enabled;
+        const bool capturing = (fix_flickering || capture) &&
+                               hooks::install_device_hooks(engine, fix_flickering, capture);
+        if (capture && !capturing) {
+            log::get()->warn("Scene capture unavailable. Keeping native resolution and disabling Frame Generation");
+            proxy_present::enabled = false;
+        }
         if (proxy_present::enabled) {
             proxy_present::bind_pause_manager(engine);
             // RTSS selects its renderer before swap-chain creation. Make D3D12
             // visible at startup without requiring it when FG is disabled.
             if (!LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
                 proxy_present::enabled = false;
-        }
-        if (fix_flickering || capture_enabled) {
-            hooks::install_device_hooks(engine, fix_flickering, capture_enabled);
         }
         if (force_af) {
             hooks::install_anisotropic_filtering(engine);
